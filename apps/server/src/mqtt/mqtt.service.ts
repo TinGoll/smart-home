@@ -1,7 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { MqttClient } from 'mqtt';
+import { MqttClient, type IPublishPacket } from 'mqtt';
 
-type MessageHandler = (topic: string, payload: Buffer) => void | Promise<void>;
+type MessageHandler = (topic: string, payload: Buffer, retained: boolean) => void | Promise<void>;
 
 @Injectable()
 export class MqttService implements OnModuleInit, OnModuleDestroy {
@@ -48,16 +48,27 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   }
 
   onMessage(handler: MessageHandler): () => void {
-    const listener = async (topic: string, payload: Buffer) => {
+    const listener = async (topic: string, payload: Buffer, packet: IPublishPacket) => {
       if (this.stopping) return;
       try {
-        await handler(topic, payload);
+        await handler(topic, payload, packet.retain === true);
       } catch {
         this.logger.error('MQTT message handler failed');
       }
     };
     this.client.on('message', listener);
     return () => { this.client.off('message', listener); };
+  }
+
+  onConnectionChange(handler: (connected: boolean) => void): () => void {
+    const notify = () => { handler(this.connected); };
+    this.client.on('connect', notify);
+    this.client.on('close', notify);
+    notify();
+    return () => {
+      this.client.off('connect', notify);
+      this.client.off('close', notify);
+    };
   }
 
   async onModuleDestroy(): Promise<void> {

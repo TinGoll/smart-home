@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
+import { DevicesModule } from './devices/devices.module';
 import { HealthController } from './health.controller';
-import { MqttModule } from './mqtt/mqtt.module';
 
-@Module({ imports: [MqttModule], controllers: [HealthController] })
+@Module({ imports: [DevicesModule], controllers: [HealthController] })
 export class AppModule {}

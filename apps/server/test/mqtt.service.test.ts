@@ -59,15 +59,15 @@ it('passes subscriptions to MQTT.js and propagates broker rejection', async () =
 });
 
 it('dispatches raw messages until the handler is removed', () => {
-  const handler = jest.fn<(topic: string, payload: Buffer) => void>();
+  const handler = jest.fn<(topic: string, payload: Buffer, retained: boolean) => void>();
   const remove = mqtt.onMessage(handler);
   const payload = Buffer.from('{invalid JSON');
 
-  emitMessage('test/lamp', payload);
+  emitMessage('test/lamp', payload, true);
   remove();
   emitMessage('test/lamp', payload);
 
-  expect(handler).toHaveBeenCalledWith('test/lamp', payload);
+  expect(handler).toHaveBeenCalledWith('test/lamp', payload, true);
   expect(handler).toHaveBeenCalledTimes(1);
 });
 
@@ -137,6 +137,6 @@ it('does not reconnect when a pending socket closes after shutdown', async () =>
   expect(openStream).toHaveBeenCalledTimes(1);
 });
 
-function emitMessage(topic: string, payload: Buffer): void {
-  client.emit('message', topic, payload, { cmd: 'publish', topic, payload, qos: 0, dup: false, retain: false });
+function emitMessage(topic: string, payload: Buffer, retain = false): void {
+  client.emit('message', topic, payload, { cmd: 'publish', topic, payload, qos: 0, dup: false, retain });
 }
