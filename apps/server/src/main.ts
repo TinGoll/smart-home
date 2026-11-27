@@ -8,9 +8,14 @@ const logger = new ConsoleLogger({ json: true });
 
 async function bootstrap() {
   const port = readServerPort(process.env.SERVER_PORT);
-  const app = await NestFactory.create(AppModule, { logger });
-  app.enableShutdownHooks();
-  await app.listen(port, '127.0.0.1');
+  const app = await NestFactory.create(AppModule, { logger, abortOnError: false });
+  try {
+    app.enableShutdownHooks();
+    await app.listen(port, '127.0.0.1');
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
 }
 
 bootstrap().catch((error: unknown) => {
