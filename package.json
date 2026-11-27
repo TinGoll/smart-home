@@ -1,0 +1,30 @@
+{
+  "name": "smart-home",
+  "private": true,
+  "workspaces": [
+    "apps/client",
+    "apps/server",
+    "apps/simulator",
+    "packages/shared"
+  ],
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "npm@11.11.0",
+  "scripts": {
+    "dev:client": "npm run dev --workspace @smart-home/client",
+    "dev:server": "npm run dev --workspace @smart-home/server",
+    "start:server": "npm run start --workspace @smart-home/server",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
+    "build": "npm run build --workspaces"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.16.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}
