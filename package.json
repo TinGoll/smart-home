@@ -14,7 +14,9 @@
   "scripts": {
     "dev:client": "npm run dev --workspace @smart-home/client",
     "dev:server": "npm run dev --workspace @smart-home/server",
+    "dev:simulator": "npm run dev --workspace @smart-home/simulator",
     "start:server": "npm run start --workspace @smart-home/server",
+    "start:simulator": "npm run start --workspace @smart-home/simulator",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
