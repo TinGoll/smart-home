@@ -1,4 +1,7 @@
 node_modules/
+.npm-cache/
+.vite/
+.eslintcache
 dist/
 coverage/
 *.tsbuildinfo
@@ -10,3 +13,8 @@ coverage/
 *.sqlite-*
 *.db
 *.db-*
+
+/.kilo/worktrees/
+.DS_Store
+Thumbs.db
+Desktop.ini
