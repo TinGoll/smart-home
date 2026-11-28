@@ -24,10 +24,17 @@ const streamUpdateTimeoutMs = 5_000;
 
 type CommandRequest = { status: 'idle' | 'sending' | 'failed' } | { status: 'accepted'; value: SwitchState };
 
-export function DeviceCard({ device, live }: { device: DeviceView; live: boolean }) {
+interface DeviceCardProps {
+  device: DeviceView;
+  live: boolean;
+  displayName: string;
+  roomName?: string;
+}
+
+export function DeviceCard({ device, displayName, live, roomName }: DeviceCardProps) {
   const titleId = useId();
   const [request, setRequest] = useState<CommandRequest>({ status: 'idle' });
-  const { friendlyName, model, kind, availability, capabilities, reportedState, pendingCommand } = device;
+  const { model, kind, availability, capabilities, reportedState, pendingCommand } = device;
   const stateCapability = capabilities.find((capability) => capability.property === 'state');
   const supportedActions = stateCapability?.writable ? stateCapability.values : [];
   const hasTemperature = capabilities.some((capability) => capability.property === 'temperature');
@@ -84,8 +91,10 @@ export function DeviceCard({ device, live }: { device: DeviceView; live: boolean
         />
       </div>
       <div>
-        <Typography id={titleId} component="h3" variant="h6" className={styles.deviceName}>{friendlyName}</Typography>
-        <Typography variant="body2" color="text.secondary">{kindLabels[kind]}{model && ` · ${model}`}</Typography>
+        <Typography id={titleId} component="h3" variant="h6" className={styles.deviceName}>{displayName}</Typography>
+        <Typography variant="body2" color="text.secondary">
+          {kindLabels[kind]}{roomName && ` · ${roomName}`}{model && ` · ${model}`}
+        </Typography>
       </div>
 
       {(stateCapability?.reported || supportedActions.length > 0) && (
@@ -101,7 +110,7 @@ export function DeviceCard({ device, live }: { device: DeviceView; live: boolean
               checked={state === 'ON'}
               disabled={disabled}
               onChange={() => void changePower(nextValue)}
-              slotProps={{ input: { role: 'switch', 'aria-label': `Питание: ${friendlyName}` } }}
+              slotProps={{ input: { role: 'switch', 'aria-label': `Питание: ${displayName}` } }}
             />
           ) : (
             <div className={styles.powerActions}>

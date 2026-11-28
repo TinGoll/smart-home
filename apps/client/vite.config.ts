@@ -13,7 +13,10 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: '127.0.0.1', port: 5173, strictPort: true,
-      proxy: { '^/devices(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}`, ws: true } },
+      proxy: {
+        '^/devices(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}`, ws: true },
+        '^/home-settings(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}` },
+      },
     },
     test: { environment: 'jsdom' },
   };

@@ -1,41 +1,38 @@
-import { useEffect, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Chip from '@mui/material/Chip';
 import Container from '@mui/material/Container';
 import Skeleton from '@mui/material/Skeleton';
 import Typography from '@mui/material/Typography';
-import { watchDevices, type DeviceStreamState } from '@/shared/api/device-stream';
+import { useHomeSettings } from '@/shared/api/home-settings';
+import { useDeviceStream } from '@/shared/api/use-device-stream';
+import { HomeHeader } from '@/widgets/home-header';
 import { DeviceCard } from './DeviceCard';
 import styles from './dashboard.module.css';
 
 export function HomePage() {
-  const [stream, setStream] = useState<DeviceStreamState>({ status: 'connecting', devices: [] });
-  useEffect(() => watchDevices(setStream), []);
-
-  const { status, devices } = stream;
+  const { status, devices } = useDeviceStream();
+  const { data: settings, error: settingsError } = useHomeSettings();
   const live = status === 'live';
   const connecting = status === 'connecting';
   const online = devices.filter(({ availability }) => availability === 'online').length;
+  const visibleDevices = settings?.dashboard.showOfflineDevices === false
+    ? devices.filter(({ availability }) => availability !== 'offline') : devices;
+  const preferencesByDevice = new Map(settings?.devicePreferences.map((device) => [device.deviceId, device]));
+  const roomNames = new Map(settings?.rooms.map((room) => [room.id, room.name]));
   const connectionLabel = live ? 'Локальное подключение'
     : connecting ? 'Подключение к устройствам…' : 'Восстановление соединения…';
 
   return (
     <>
-      <header className={styles.header}>
-        <Container maxWidth="lg" className={styles.headerContent}>
-          <div className={styles.brand}>
-            <span className={styles.brandMark} aria-hidden="true"><span /></span>
-            Smart Home
-          </div>
-          <Chip
-            role="status"
-            label={connectionLabel}
-            variant="outlined"
-            color={live ? 'success' : connecting ? 'default' : 'warning'}
-            className={styles.badge}
-          />
-        </Container>
-      </header>
+      <HomeHeader status={(
+        <Chip
+          role="status"
+          label={connectionLabel}
+          variant="outlined"
+          color={live ? 'success' : connecting ? 'default' : 'warning'}
+          className={styles.badge}
+        />
+      )} />
       <Container component="main" maxWidth="lg" className={styles.dashboard}>
         <Typography component="h1" className={styles.pageTitle}>Мой дом</Typography>
 
@@ -45,6 +42,7 @@ export function HomePage() {
             {devices.length > 0 && ' Показаны последние полученные данные. Управление приостановлено.'}
           </Alert>
         )}
+        {settingsError && live && <Alert severity="warning">Не удалось обновить настройки дома.</Alert>}
 
         <section aria-labelledby="devices-title" aria-busy={connecting}>
           <div className={styles.sectionHeader}>
@@ -58,12 +56,25 @@ export function HomePage() {
               {[1, 2, 3].map((slot) => <Skeleton key={slot} variant="rounded" height={202} />)}
             </div>
           )}
-          {live && devices.length === 0 && (
-            <Typography className={styles.empty} color="text.secondary">Устройства ещё не обнаружены.</Typography>
+          {live && visibleDevices.length === 0 && (
+            <Typography className={styles.empty} color="text.secondary">
+              {devices.length === 0 ? 'Устройства ещё не обнаружены.' : 'Устройства не в сети скрыты в настройках.'}
+            </Typography>
           )}
-          {devices.length > 0 && (
+          {visibleDevices.length > 0 && (
             <div className={styles.deviceGrid}>
-              {devices.map((device) => <DeviceCard key={device.id} device={device} live={live} />)}
+              {visibleDevices.map((device) => {
+                const preference = preferencesByDevice.get(device.id);
+                return (
+                  <DeviceCard
+                    key={device.id}
+                    device={device}
+                    live={live}
+                    displayName={preference?.displayName ?? device.friendlyName}
+                    roomName={preference?.roomId ? roomNames.get(preference.roomId) : undefined}
+                  />
+                );
+              })}
             </div>
           )}
         </section>

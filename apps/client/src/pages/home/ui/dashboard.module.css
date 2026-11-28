@@ -1,27 +1,3 @@
-.header {
-  background: #15191f;
-  border-bottom: 1px solid #2a313b;
-}
-
-.headerContent {
-  display: flex;
-  min-height: 72px;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  padding-block: 12px;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 1.125rem;
-  font-weight: 700;
-}
-
-.brandMark,
 .deviceMark {
   display: grid;
   place-items: center;
@@ -29,34 +5,6 @@
   flex: none;
   border: 1px solid currentColor;
   border-radius: 12px;
-}
-
-.brandMark {
-  width: 38px;
-  height: 38px;
-  color: #44c9b0;
-  border-color: #2c5d54;
-  background: #1b3230;
-}
-
-.brandMark > span {
-  position: relative;
-  width: 14px;
-  height: 11px;
-  margin-top: 7px;
-  border: 2px solid currentColor;
-  border-top: 0;
-  border-radius: 0 0 2px 2px;
-}
-
-.brandMark > span::before {
-  content: '';
-  position: absolute;
-  inset: -6px 0 auto;
-  height: 11px;
-  border: solid currentColor;
-  border-width: 2px 0 0 2px;
-  transform: rotate(45deg);
 }
 
 .badge::before {

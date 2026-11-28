@@ -3,9 +3,11 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { watchDevices, type DeviceStreamState } from '@/shared/api/device-stream';
+import { useHomeSettings } from '@/shared/api/home-settings';
 import { App } from './App';
 
 vi.mock('@/shared/api/device-stream', () => ({ watchDevices: vi.fn() }));
+vi.mock(import('@/shared/api/home-settings'), async (original) => ({ ...await original(), useHomeSettings: vi.fn() }));
 
 const lamp: DeviceView = {
   id: '0x0200000000000001', friendlyName: 'sim_lamp', kind: 'light', model: null,
@@ -21,9 +23,13 @@ const sensor: DeviceView = {
 
 const stop = vi.fn();
 const send = vi.fn<typeof fetch>();
+const roomId = '12345678-1234-4234-8234-123456789abc';
 
 beforeEach(() => {
   vi.mocked(watchDevices).mockReset().mockReturnValue(stop.mockReset());
+  vi.mocked(useHomeSettings).mockReset().mockReturnValue({
+    data: undefined, error: undefined, isLoading: false, isValidating: false, mutate: vi.fn(),
+  });
   vi.stubGlobal('fetch', send.mockReset());
 });
 
@@ -147,6 +153,24 @@ it('shows unavailable devices and preserves last readings through a reconnect', 
   expect(screen.queryByRole('alert')).toBeNull();
   expect(lampSwitch().disabled).toBe(false);
   expect(screen.getByText('Нет данных')).toBeTruthy();
+});
+
+it('uses saved names and rooms and hides offline cards when configured', () => {
+  vi.mocked(useHomeSettings).mockReturnValue({
+    data: {
+      rooms: [{ id: roomId, name: 'Кухня' }],
+      devicePreferences: [{ deviceId: lamp.id, displayName: 'Люстра', roomId }],
+      dashboard: { showOfflineDevices: false },
+    },
+    error: undefined, isLoading: false, isValidating: false, mutate: vi.fn(),
+  });
+  renderDashboard();
+  showDevices([lamp, { ...plug, availability: 'offline' }]);
+  const card = within(screen.getByRole('article', { name: 'Люстра' }));
+  expect(card.getByText('Лампа · Кухня')).toBeTruthy();
+  expect(card.getByRole('switch', { name: 'Питание: Люстра' })).toBeTruthy();
+  expect(screen.queryByRole('article', { name: 'sim_plug' })).toBeNull();
+  expect(screen.getByText('Устройств в сети 1 из 2')).toBeTruthy();
 });
 
 function renderDashboard() {

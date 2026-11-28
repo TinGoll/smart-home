@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import { readMqttPort, readServerPort } from '../src/config';
+import { join } from 'node:path';
+import { readMqttPort, readServerPort, readSqlitePath } from '../src/config';
 
 describe.each([
   ['SERVER_PORT', 3000, readServerPort],
@@ -16,4 +17,15 @@ describe.each([
   it.each(['', '0', '65536', '-1', '1.5', '3e3', 'abc'])('rejects port %j', (value) => {
     expect(() => readPort(value)).toThrow(name);
   });
+});
+
+it('resolves the default and relative SQLite paths from the repository root', () => {
+  expect(readSqlitePath(undefined)).toBe(join(__dirname, '../../..', 'smart-home.sqlite'));
+  expect(readSqlitePath('local/home.db')).toBe(join(__dirname, '../../..', 'local/home.db'));
+  const absolute = join(__dirname, 'home.sqlite');
+  expect(readSqlitePath(absolute)).toBe(absolute);
+});
+
+it.each(['', ' ', ':memory:', 'home.txt'])('rejects SQLite path %j', (path) => {
+  expect(() => readSqlitePath(path)).toThrow('SQLITE_PATH');
 });

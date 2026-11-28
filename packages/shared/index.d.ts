@@ -55,3 +55,23 @@ export interface DevicesUpdate {
   upserts: DeviceView[];
   removedIds: string[];
 }
+
+export interface Room {
+  id: string;
+  name: string;
+}
+
+export interface DevicePreferences {
+  displayName: string | null;
+  roomId: string | null;
+}
+
+export interface DashboardPreferences {
+  showOfflineDevices: boolean;
+}
+
+export interface HomeSettings {
+  rooms: Room[];
+  devicePreferences: (DevicePreferences & { deviceId: string })[];
+  dashboard: DashboardPreferences;
+}
