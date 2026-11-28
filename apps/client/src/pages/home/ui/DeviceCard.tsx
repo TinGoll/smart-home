@@ -1,0 +1,141 @@
+import { useEffect, useId, useState } from 'react';
+import type { DeviceView, SwitchState } from '@smart-home/shared';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import Chip from '@mui/material/Chip';
+import Switch from '@mui/material/Switch';
+import Typography from '@mui/material/Typography';
+import { sendDeviceCommand } from '@/shared/api/device-command';
+import styles from './dashboard.module.css';
+
+const kindLabels = {
+  light: 'Лампа',
+  switch: 'Розетка',
+  sensor: 'Датчик',
+  unknown: 'Устройство',
+};
+const availabilityLabels = {
+  online: 'В сети',
+  offline: 'Не в сети',
+  unknown: 'Доступность неизвестна',
+};
+const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+const streamUpdateTimeoutMs = 5_000;
+
+type CommandRequest = { status: 'idle' | 'sending' | 'failed' } | { status: 'accepted'; value: SwitchState };
+
+export function DeviceCard({ device, live }: { device: DeviceView; live: boolean }) {
+  const titleId = useId();
+  const [request, setRequest] = useState<CommandRequest>({ status: 'idle' });
+  const { friendlyName, model, kind, availability, capabilities, reportedState, pendingCommand } = device;
+  const stateCapability = capabilities.find((capability) => capability.property === 'state');
+  const supportedActions = stateCapability?.writable ? stateCapability.values : [];
+  const hasTemperature = capabilities.some((capability) => capability.property === 'temperature');
+  const { state, temperature } = reportedState;
+  const nextValue = state === 'ON' ? 'OFF' : 'ON';
+  const canReachDevice = live && availability === 'online';
+  const accepted = request.status === 'accepted';
+  const awaitingUpdate = accepted && canReachDevice && !pendingCommand && request.value !== state;
+  const disabled = !canReachDevice || request.status === 'sending' || pendingCommand !== null || awaitingUpdate;
+  const showSwitch = state !== undefined && supportedActions.includes(nextValue) && supportedActions.includes(state);
+  const waitingForDevice = live && pendingCommand !== null;
+  let commandStatus: string | undefined;
+  if (waitingForDevice) {
+    commandStatus = pendingCommand.value === 'ON' ? 'Ожидание включения…' : 'Ожидание выключения…';
+  } else if (request.status === 'sending' && !pendingCommand) {
+    commandStatus = 'Отправка команды…';
+  } else if (awaitingUpdate) {
+    commandStatus = 'Ожидаем обновления от сервера…';
+  }
+  const commandFailed = request.status === 'failed' && commandStatus === undefined;
+
+  useEffect(() => {
+    if (!accepted) return;
+    if (!awaitingUpdate) {
+      setRequest({ status: 'idle' });
+      return;
+    }
+    // REST and WebSocket may deliver the receipt and pending update in either order.
+    const timer = setTimeout(() => setRequest({ status: 'idle' }), streamUpdateTimeoutMs);
+    return () => clearTimeout(timer);
+  }, [accepted, awaitingUpdate]);
+
+  async function changePower(value: SwitchState): Promise<void> {
+    if (disabled || !supportedActions.includes(value) || value === state) return;
+    setRequest({ status: 'sending' });
+    try {
+      await sendDeviceCommand(device.id, { property: 'state', value });
+      setRequest({ status: 'accepted', value });
+    } catch {
+      setRequest({ status: 'failed' });
+    }
+  }
+
+  return (
+    <Card component="article" aria-labelledby={titleId} variant="outlined" className={styles.deviceCard}>
+      <div className={styles.cardTop}>
+        <span className={styles.deviceMark} data-kind={kind} aria-hidden="true"><span /></span>
+        <Chip
+          label={live ? availabilityLabels[availability] : 'Последние данные'}
+          variant="outlined"
+          size="small"
+          color={!live || availability === 'unknown' ? 'default' : availability === 'online' ? 'success' : 'error'}
+          className={styles.badge}
+        />
+      </div>
+      <div>
+        <Typography id={titleId} component="h3" variant="h6" className={styles.deviceName}>{friendlyName}</Typography>
+        <Typography variant="body2" color="text.secondary">{kindLabels[kind]}{model && ` · ${model}`}</Typography>
+      </div>
+
+      {(stateCapability?.reported || supportedActions.length > 0) && (
+        <div className={styles.cardReading}>
+          <div>
+            <Typography variant="body2" color="text.secondary">Питание</Typography>
+            <Typography fontWeight={600}>
+              {state === 'ON' ? 'Включено' : state === 'OFF' ? 'Выключено' : 'Нет данных'}
+            </Typography>
+          </div>
+          {showSwitch ? (
+            <Switch
+              checked={state === 'ON'}
+              disabled={disabled}
+              onChange={() => void changePower(nextValue)}
+              slotProps={{ input: { role: 'switch', 'aria-label': `Питание: ${friendlyName}` } }}
+            />
+          ) : (
+            <div className={styles.powerActions}>
+              {(['ON', 'OFF'] as const).filter((value) => supportedActions.includes(value)).map((value) => (
+                <Button variant="outlined" size="small" key={value} disabled={disabled || value === state}
+                  onClick={() => void changePower(value)}>
+                  {value === 'ON' ? 'Включить' : 'Выключить'}
+                </Button>
+              ))}
+            </div>
+          )}
+          {supportedActions.length > 0 && (
+            <Typography component="div" variant="body2" className={styles.commandFeedback}
+              color={waitingForDevice || awaitingUpdate ? 'warning.light' : 'text.secondary'}>
+              <span role="status">{commandStatus}</span>
+              {commandFailed && (
+                <Typography component="span" role="alert" variant="inherit" color="error.light">
+                  Сервер не подтвердил приём команды.
+                </Typography>
+              )}
+            </Typography>
+          )}
+        </div>
+      )}
+      {hasTemperature && (
+        <div className={styles.cardReading}>
+          <div>
+            <Typography variant="body2" color="text.secondary">Температура</Typography>
+            <Typography variant={temperature === undefined ? 'body1' : 'h5'} fontWeight={600}>
+              {temperature === undefined ? 'Нет данных' : `${temperatureFormat.format(temperature)} °C`}
+            </Typography>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}

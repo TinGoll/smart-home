@@ -1,26 +1,168 @@
-import { act, render, screen } from '@testing-library/react';
+import type { DeviceView } from '@smart-home/shared';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { expect, it, vi } from 'vitest';
-import { watchDevices } from '@/shared/api/device-stream';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { watchDevices, type DeviceStreamState } from '@/shared/api/device-stream';
 import { App } from './App';
 
 vi.mock('@/shared/api/device-stream', () => ({ watchDevices: vi.fn() }));
 
-it('renders the home page at the root route', () => {
-  const stop = vi.fn();
-  vi.mocked(watchDevices).mockReturnValue(stop);
-  const { unmount } = render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
+const lamp: DeviceView = {
+  id: '0x0200000000000001', friendlyName: 'sim_lamp', kind: 'light', model: null,
+  availability: 'online', reportedState: { state: 'OFF' }, pendingCommand: null,
+  capabilities: [{ property: 'state', type: 'binary', reported: true, writable: true, values: ['ON', 'OFF'] }],
+};
+const plug: DeviceView = { ...lamp, id: '0x0200000000000002', friendlyName: 'sim_plug', kind: 'switch' };
+const sensor: DeviceView = {
+  id: '0x0200000000000003', friendlyName: 'sim_temperature', kind: 'sensor', model: null,
+  availability: 'online', reportedState: { temperature: 22.5 }, pendingCommand: null,
+  capabilities: [{ property: 'temperature', type: 'numeric', reported: true, writable: false, unit: '°C' }],
+};
 
-  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Smart Home');
+const stop = vi.fn();
+const send = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  vi.mocked(watchDevices).mockReset().mockReturnValue(stop.mockReset());
+  vi.stubGlobal('fetch', send.mockReset());
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('loads the dashboard at the root and renders the device catalog', () => {
+  const { unmount } = renderDashboard();
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Мой дом');
   expect(screen.getByRole('status').textContent).toBe('Подключение к устройствам…');
-  const receive = vi.mocked(watchDevices).mock.calls[0]?.[0];
-  act(() => receive?.({ status: 'live', devices: [{
-    id: '0x0200000000000001', friendlyName: 'lamp', kind: 'light', model: null,
-    availability: 'online', capabilities: [], reportedState: {}, pendingCommand: null,
-  }] }));
-  expect(screen.getByRole('status').textContent).toBe('Устройств в сети 1 из 1');
-  act(() => receive?.({ status: 'reconnecting', devices: [] }));
-  expect(screen.getByRole('status').textContent).toBe('Восстановление соединения…');
+  expect(screen.getByRole('region', { name: 'Устройства' }).getAttribute('aria-busy')).toBe('true');
+
+  showDevices([]);
+  expect(screen.getByText('Устройства ещё не обнаружены.')).toBeTruthy();
+  showDevices([lamp, plug, sensor]);
+  expect(screen.getByText('Устройств в сети 3 из 3')).toBeTruthy();
+  expect(screen.getByRole('article', { name: 'sim_plug' })).toBeTruthy();
+  const sensorCard = within(screen.getByRole('article', { name: 'sim_temperature' }));
+  expect(sensorCard.getByText('22,5 °C')).toBeTruthy();
+  expect(sensorCard.queryByRole('switch')).toBeNull();
+  expect(sensorCard.queryByRole('button')).toBeNull();
   unmount();
   expect(stop).toHaveBeenCalledOnce();
 });
+
+it('keeps reported power during submission, acceptance and device confirmation', async () => {
+  let accept: (response: Response) => void = () => {};
+  send.mockImplementationOnce(() => new Promise((resolve) => { accept = resolve; }));
+  renderDashboard();
+  showDevices([lamp]);
+  const power = lampSwitch();
+  const status = within(screen.getByRole('article', { name: 'sim_lamp' })).getByRole('status');
+  expect(status.textContent).toBe('');
+
+  fireEvent.click(power);
+  expect(send).toHaveBeenCalledWith('/devices/0x0200000000000001/commands', expect.objectContaining({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ property: 'state', value: 'ON' }),
+  }));
+  expect(power.disabled).toBe(true);
+  expect(power.checked).toBe(false);
+  expect(status.textContent).toBe('Отправка команды…');
+
+  await act(async () => { accept(new Response(null, { status: 202 })); });
+  expect(status.textContent).toBe('Ожидаем обновления от сервера…');
+  expect(power.disabled).toBe(true);
+  expect(power.checked).toBe(false);
+
+  const pending = { property: 'state', value: 'ON', expiresAt: '2026-01-01T00:00:10.000Z' } as const;
+  showDevices([{ ...lamp, pendingCommand: pending }]);
+  expect(status.textContent).toBe('Ожидание включения…');
+  expect(power.disabled).toBe(true);
+  expect(power.checked).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
+
+  showDevices([{ ...lamp, reportedState: { state: 'ON' } }]);
+  expect(status.textContent).toBe('');
+  expect(power.checked).toBe(true);
+  expect(power.disabled).toBe(false);
+});
+
+it('shows a failed command without changing the report and allows a retry', async () => {
+  send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  renderDashboard();
+  showDevices([lamp]);
+  const power = lampSwitch();
+
+  await act(async () => { fireEvent.click(power); });
+  expect(screen.getByRole('alert').textContent).toContain('Сервер не подтвердил приём команды');
+  expect(power.checked).toBe(false);
+  expect(power.disabled).toBe(false);
+
+  send.mockResolvedValueOnce(new Response(null, { status: 202 }));
+  await act(async () => { fireEvent.click(power); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(power.checked).toBe(false);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('clears pending after an unconfirmed command and keeps the reported value', async () => {
+  send.mockResolvedValueOnce(new Response(null, { status: 202 }));
+  renderDashboard();
+  showDevices([lamp]);
+  const power = lampSwitch();
+
+  const pending = { property: 'state', value: 'ON', expiresAt: '2026-01-01T00:00:10.000Z' } as const;
+  await act(async () => {
+    fireEvent.click(power);
+    showDevices([{ ...lamp, pendingCommand: pending }]);
+  });
+  expect(screen.getByText('Ожидание включения…')).toBeTruthy();
+  expect(power.disabled).toBe(true);
+
+  showDevices([lamp]);
+  expect(screen.queryByText('Ожидание включения…')).toBeNull();
+  expect(power.checked).toBe(false);
+  expect(power.disabled).toBe(false);
+});
+
+it('shows unavailable devices and preserves last readings through a reconnect', () => {
+  renderDashboard();
+  const offline: DeviceView = { ...lamp, availability: 'offline' };
+  const unknown: DeviceView = { ...plug, availability: 'unknown', reportedState: {} };
+  showDevices([offline, unknown, sensor]);
+  expect(screen.getByText('Не в сети')).toBeTruthy();
+  expect(screen.getByText('Доступность неизвестна')).toBeTruthy();
+  expect(screen.getByText('Нет данных')).toBeTruthy();
+  expect(lampSwitch().disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Включить' }).disabled).toBe(true);
+
+  emit({ status: 'reconnecting', devices: [lamp, sensor] });
+  expect(screen.getByRole('alert').textContent).toContain('Показаны последние полученные данные');
+  expect(screen.getByText('22,5 °C')).toBeTruthy();
+  expect(lampSwitch().disabled).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+
+  showDevices([lamp, { ...sensor, reportedState: {} }]);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(lampSwitch().disabled).toBe(false);
+  expect(screen.getByText('Нет данных')).toBeTruthy();
+});
+
+function renderDashboard() {
+  return render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
+}
+
+function emit(state: DeviceStreamState): void {
+  const receive = vi.mocked(watchDevices).mock.calls[0]?.[0];
+  if (!receive) throw new Error('Device stream is not subscribed');
+  act(() => receive(state));
+}
+
+function showDevices(devices: DeviceView[]): void {
+  emit({ status: 'live', devices });
+}
+
+function lampSwitch(): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>('switch', { name: 'Питание: sim_lamp' });
+}
