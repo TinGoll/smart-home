@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException,
   type OnModuleDestroy, type OnModuleInit,
@@ -5,7 +6,7 @@ import {
 import type { ZigbeeEvent } from '../zigbee/zigbee.messages';
 import { ZigbeeService } from '../zigbee/zigbee.service';
 import type {
-  CommandReceipt, DeviceAvailability, DeviceDefinition, DeviceView, ReportedState, SetDeviceCommand,
+  CommandReceipt, DeviceAvailability, DeviceDefinition, DevicesSnapshot, DevicesUpdate, DeviceView, ReportedState, SetDeviceCommand,
 } from './device';
 
 interface PendingCommand extends SetDeviceCommand {
@@ -33,6 +34,11 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private devices = new Map<string, DeviceEntry>();
   private devicesByName = new Map<string, DeviceEntry>();
   private readonly earlyReports = new Map<string, EarlyReports>();
+  private readonly views = new Map<string, DeviceView>();
+  private readonly observers = new Set<(update: DevicesUpdate) => void>();
+  private revision = 0;
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private nextDeadline = Infinity;
   private connected = false;
   private bridge: DeviceAvailability = 'offline';
   private hasCatalog = false;
@@ -47,24 +53,33 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy(): void {
     this.stopObserving?.();
     this.updateConnection(false);
+    clearTimeout(this.expiryTimer);
   }
 
-  list(): DeviceView[] {
-    return Array.from(this.devices.values(), (device) => this.view(device));
+  snapshot(): DevicesSnapshot {
+    this.expireIfDue();
+    return { revision: this.revision, devices: [...this.views.values()] };
+  }
+
+  onChange(observer: (update: DevicesUpdate) => void): () => void {
+    this.observers.add(observer);
+    return () => { this.observers.delete(observer); };
   }
 
   get(id: string): DeviceView {
+    this.expireIfDue();
     return this.view(this.find(id));
   }
 
   async command(id: string, command: SetDeviceCommand): Promise<CommandReceipt> {
+    this.expireIfDue();
     const device = this.find(id);
     if (!canSetState(device.definition)) throw new BadRequestException('Device state cannot be set');
     const availability = this.availability(device);
     if (availability !== 'online') throw new ServiceUnavailableException(`Device availability is ${availability}`);
 
     const receipt: CommandReceipt = { deviceId: id, ...command, status: 'accepted' };
-    let pending = this.pending(device);
+    let pending = device.pending;
     if (pending && pending.value !== command.value) {
       throw new ConflictException('A different command is pending for this device');
     }
@@ -77,13 +92,18 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         publication: Promise.resolve().then(() => this.zigbee.setState(friendlyName, command.value)),
       };
       device.pending = pending;
+      this.scheduleExpiry(pending.deadline);
+      this.publishViews([device]);
     }
 
     try {
       await pending.publication;
     } catch {
       const current = this.devices.get(id);
-      if (current?.pending === pending) current.pending = undefined;
+      if (current?.pending === pending) {
+        current.pending = undefined;
+        this.publishViews([current]);
+      }
       throw new ServiceUnavailableException('Device command could not be published');
     }
     return receipt;
@@ -96,7 +116,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   }
 
   private view(device: DeviceEntry): DeviceView {
-    const pending = this.pending(device);
+    const pending = device.pending;
     return {
       ...device.definition,
       availability: this.availability(device),
@@ -113,9 +133,48 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     return 'unknown';
   }
 
-  private pending(device: DeviceEntry): PendingCommand | undefined {
-    if (device.pending && Date.now() >= device.pending.deadline) device.pending = undefined;
-    return device.pending;
+  private publishViews(devices: Iterable<DeviceEntry>, removedIds: string[] = []): void {
+    const upserts: DeviceView[] = [];
+    for (const id of removedIds) this.views.delete(id);
+    for (const device of devices) {
+      const view = this.view(device);
+      if (isDeepStrictEqual(view, this.views.get(view.id))) continue;
+      this.views.set(view.id, view);
+      upserts.push(view);
+    }
+    if (upserts.length === 0 && removedIds.length === 0) return;
+    const update: DevicesUpdate = { type: 'devices.changed', revision: ++this.revision, upserts, removedIds };
+    for (const observer of this.observers) observer(update);
+  }
+
+  private scheduleExpiry(deadline: number): void {
+    if (deadline >= this.nextDeadline) return;
+    this.nextDeadline = deadline;
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => this.expirePending(), Math.max(0, deadline - Date.now()));
+  }
+
+  private expireIfDue(): void {
+    if (Date.now() >= this.nextDeadline) this.expirePending();
+  }
+
+  private expirePending(): void {
+    clearTimeout(this.expiryTimer);
+    this.nextDeadline = Infinity;
+    const now = Date.now();
+    const expired: DeviceEntry[] = [];
+    let nextDeadline = Infinity;
+    for (const device of this.devices.values()) {
+      if (!device.pending) continue;
+      if (device.pending.deadline <= now) {
+        device.pending = undefined;
+        expired.push(device);
+      } else {
+        nextDeadline = Math.min(nextDeadline, device.pending.deadline);
+      }
+    }
+    this.scheduleExpiry(nextDeadline);
+    this.publishViews(expired);
   }
 
   private apply(event: ZigbeeEvent): void {
@@ -137,6 +196,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         device.availability = event.availability;
         if (event.availability === 'offline') device.pending = undefined;
       }
+      this.publishViews([device]);
     } else {
       this.buffer(event);
     }
@@ -148,11 +208,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     this.bridge = connected ? 'unknown' : 'offline';
     this.hasCatalog = false;
     this.earlyReports.clear();
+    clearTimeout(this.expiryTimer);
+    this.nextDeadline = Infinity;
     for (const device of this.devices.values()) {
       device.availability = 'unknown';
       device.reportedState = {};
       device.pending = undefined;
     }
+    this.publishViews(this.devices.values());
   }
 
   private updateBridge(availability: DeviceAvailability): void {
@@ -165,6 +228,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       }
       for (const reports of this.earlyReports.values()) reports.availability = undefined;
     }
+    this.publishViews(this.devices.values());
   }
 
   private updateCatalog(definitions: DeviceDefinition[]): void {
@@ -183,10 +247,12 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       byId.set(definition.id, device);
       byName.set(definition.friendlyName, device);
     }
+    const removedIds = [...this.devices.keys()].filter((id) => !byId.has(id));
     this.devices = byId;
     this.devicesByName = byName;
     this.hasCatalog = true;
     this.earlyReports.clear();
+    this.publishViews(byId.values(), removedIds);
   }
 
   private updateReport(device: DeviceEntry, report: ReportedState, retained: boolean): void {
@@ -196,7 +262,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     device.reportedState = { ...device.reportedState, ...supported };
-    if (supported.state !== undefined && this.pending(device)?.value === supported.state) {
+    if (supported.state !== undefined && device.pending?.value === supported.state) {
       device.pending = undefined;
     }
   }

@@ -18,9 +18,9 @@
     "start:server": "npm run start --workspace @smart-home/server",
     "start:simulator": "npm run start --workspace @smart-home/simulator",
     "lint": "eslint . --max-warnings 0",
-    "typecheck": "npm run typecheck --workspaces",
-    "test": "npm run test --workspaces",
-    "build": "npm run build --workspaces"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

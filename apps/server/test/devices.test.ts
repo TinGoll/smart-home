@@ -1,9 +1,12 @@
 import 'reflect-metadata';
+import { once } from 'node:events';
 import { beforeEach, afterEach, expect, it, jest } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { MqttClient } from 'mqtt';
+import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module';
+import { DevicesService } from '../src/devices/devices.service';
 
 const lampId = '0x02000000000000af';
 const sensorId = '0x0200000000000003';
@@ -164,6 +167,79 @@ it('rolls back pending on publication failure, even after a catalog refresh', as
   expect(await get(lampPath)).toMatchObject({ reportedState: { state: 'OFF' }, pendingCommand: null });
   expect((await act(lampId, 'ON')).status).toBe(202);
 });
+
+it('publishes ordered deltas from the REST revision and skips duplicate reports', async () => {
+  announceLamp();
+  const socket = await openSocket();
+  try {
+    const snapshot = await fetch(`${origin}/devices`);
+    expect(snapshot.headers.get('cache-control')).toBe('no-store');
+    const revision = Number(snapshot.headers.get('x-devices-revision'));
+    expect(revision).toBeGreaterThan(0);
+    expect(await snapshot.json()).toHaveLength(3);
+
+    const state = nextUpdate(socket);
+    send(lampTopic, { state: 'OFF' });
+    send(lampTopic, { state: 'ON' });
+    expect(await state).toEqual({
+      type: 'devices.changed', revision: revision + 1, removedIds: [],
+      upserts: [expect.objectContaining({ id: lampId, reportedState: { state: 'ON' } })],
+    });
+
+    const removed = nextUpdate(socket);
+    send('zigbee2mqtt/bridge/devices', []);
+    expect(await removed).toEqual({
+      type: 'devices.changed', revision: revision + 2, upserts: [], removedIds: [lampId, outletId, sensorId],
+    });
+  } finally {
+    socket.terminate();
+  }
+});
+
+it('pushes command expiry by timer without a REST read', async () => {
+  announceLamp();
+  const socket = await openSocket();
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  try {
+    const accepted = nextUpdate(socket);
+    const service = app.get(DevicesService);
+    await service.command(lampId, { property: 'state', value: 'ON' });
+    expect(await accepted).toMatchObject({ upserts: [expect.objectContaining({ pendingCommand: { property: 'state', value: 'ON', expiresAt: expect.any(String) } })] });
+
+    const expired = nextUpdate(socket);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(await expired).toMatchObject({ upserts: [expect.objectContaining({ reportedState: { state: 'OFF' }, pendingCommand: null })] });
+  } finally {
+    jest.useRealTimers();
+    socket.terminate();
+  }
+});
+
+it('rejects an external browser origin and closes a client that sends application data', async () => {
+  const remote = new WebSocket(socketUrl(), { origin: 'https://example.com' });
+  const [error] = await once(remote, 'error', { signal: AbortSignal.timeout(2_000) });
+  expect(String(error)).toContain('403');
+
+  const local = await openSocket();
+  const closed = once(local, 'close', { signal: AbortSignal.timeout(2_000) });
+  local.send('{}');
+  expect((await closed)[0]).toBe(1008);
+});
+
+function socketUrl(): string {
+  return origin.replace(/^http:/, 'ws:') + '/devices/events';
+}
+
+async function openSocket(): Promise<WebSocket> {
+  const socket = new WebSocket(socketUrl(), { origin: 'http://127.0.0.1:5173' });
+  await once(socket, 'open', { signal: AbortSignal.timeout(2_000) });
+  return socket;
+}
+
+async function nextUpdate(socket: WebSocket): Promise<unknown> {
+  const [payload] = await once(socket, 'message', { signal: AbortSignal.timeout(2_000) });
+  return JSON.parse(String(payload));
+}
 
 function connectBroker(): void {
   client.connected = true;

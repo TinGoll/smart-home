@@ -1,0 +1,5 @@
+{
+  "name": "@smart-home/shared",
+  "private": true,
+  "types": "./index.d.ts"
+}

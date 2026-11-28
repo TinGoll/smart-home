@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, Post, type PipeTransform } from '@nestjs/common';
+import type { ServerResponse } from 'node:http';
+import { BadRequestException, Body, Controller, Get, Header, HttpCode, HttpStatus, Param, Post, Res, type PipeTransform } from '@nestjs/common';
 import { isDeviceId, isSwitchState, type CommandReceipt, type DeviceView, type SetDeviceCommand } from './device';
 import { DevicesService } from './devices.service';
 
@@ -25,8 +26,11 @@ export class DevicesController {
   constructor(private readonly devices: DevicesService) {}
 
   @Get()
-  list(): DeviceView[] {
-    return this.devices.list();
+  @Header('Cache-Control', 'no-store')
+  list(@Res({ passthrough: true }) response: ServerResponse): DeviceView[] {
+    const snapshot = this.devices.snapshot();
+    response.setHeader('X-Devices-Revision', snapshot.revision);
+    return snapshot.devices;
   }
 
   @Get(':id')
