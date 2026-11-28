@@ -29,6 +29,7 @@ let app: INestApplication;
 let origin: string;
 
 beforeAll(async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, ASSISTANT_OPERATOR_TOKEN: '', ASSISTANT_CONTROL_DEVICE_IDS: '' });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
   jest.spyOn(MqttClient.prototype, 'endAsync').mockResolvedValue(undefined);
@@ -76,12 +77,12 @@ it('distinguishes offline, unknown availability and missing reports', async () =
   expect(snapshot).toHaveBeenCalledTimes(3);
 });
 
-it('validates the HTTP input and keeps the mock read-only', async () => {
+it('validates the HTTP input and disables assistant control by default', async () => {
   using publish = jest.spyOn(MqttClient.prototype, 'publishAsync').mockResolvedValue(undefined);
   const response = await post({ message: 'Включи лампу на кухне' });
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
-  expect(await response.json()).toEqual({ reply: expect.stringContaining('могу подсказать температуру') });
+  expect(await response.json()).toEqual({ reply: 'Управление через ассистента отключено.' });
   expect(publish).not.toHaveBeenCalled();
 
   for (const body of [{ message: ' ' }, { message: 'x'.repeat(501) }, { message: 1 }, { message: 'OK', tool: 'write' }, []]) {

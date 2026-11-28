@@ -1,18 +1,74 @@
-import type { AssistantMessage } from '@smart-home/shared';
+import type {
+  AssistantActionResult, AssistantDecision, AssistantMessage, AssistantOperatorSession, AssistantPowerProposal, AssistantReply,
+} from '@smart-home/shared';
+import { isDeviceCommandOutcome } from '@/shared/api/device-payload';
 
-export async function sendAssistantMessage(message: AssistantMessage): Promise<string> {
-  const response = await fetch('/api/assistant/messages', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(message),
-    signal: AbortSignal.timeout(5_000),
-  });
+export async function sendAssistantMessage(message: AssistantMessage, sessionToken?: string): Promise<AssistantReply> {
+  const response = await requestAssistant('messages', 'POST', message, sessionToken);
   if (!response.ok) throw new Error('Assistant request failed');
 
   const data: unknown = await response.json();
-  if (typeof data !== 'object' || data === null || !('reply' in data) || typeof data.reply !== 'string'
-      || !data.reply.trim()) {
+  if (!isRecord(data) || typeof data.reply !== 'string' || !data.reply.trim()
+      || (data.requiresOperator !== undefined && data.requiresOperator !== true)
+      || (data.proposal !== undefined && !isProposal(data.proposal))
+      || (data.requiresOperator && data.proposal)) {
     throw new Error('Invalid assistant reply');
   }
-  return data.reply;
+  return { reply: data.reply, requiresOperator: data.requiresOperator, proposal: data.proposal };
+}
+
+export async function loginAssistantOperator(token: string): Promise<AssistantOperatorSession | null> {
+  const response = await requestAssistant('session', 'POST', { token });
+  if (response.status === 400 || response.status === 401) return null;
+  if (!response.ok) throw new Error('Operator login failed');
+
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.token !== 'string' || data.token.length !== 64
+      || !/^[0-9a-f]+$/u.test(data.token) || !isTime(data.expiresAt)) {
+    throw new Error('Invalid operator session');
+  }
+  return { token: data.token, expiresAt: data.expiresAt };
+}
+
+export async function logoutAssistantOperator(token: string): Promise<void> {
+  const response = await requestAssistant('session', 'DELETE', undefined, token);
+  if (!response.ok) throw new Error('Operator logout failed');
+}
+
+export async function decideAssistantAction(
+  id: string, decision: AssistantDecision, token: string,
+): Promise<AssistantActionResult['outcome'] | 'session-expired' | 'confirmation-unavailable'> {
+  const response = await requestAssistant(`confirmations/${encodeURIComponent(id)}`, 'POST', { decision }, token);
+  if (response.status === 401) return 'session-expired';
+  if (response.status === 410) return 'confirmation-unavailable';
+  if (!response.ok) throw new Error('Assistant decision failed');
+
+  const data: unknown = await response.json();
+  if (!isRecord(data) || (data.outcome !== 'cancelled' && !isDeviceCommandOutcome(data.outcome))) {
+    throw new Error('Invalid assistant action result');
+  }
+  return data.outcome;
+}
+
+function requestAssistant(path: string, method: 'POST' | 'DELETE', body?: object, token?: string): Promise<Response> {
+  const headers = new Headers();
+  if (body) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  return fetch(`/api/assistant/${path}`, {
+    method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: AbortSignal.timeout(5_000),
+  });
+}
+
+function isProposal(value: unknown): value is AssistantPowerProposal {
+  return isRecord(value) && typeof value.id === 'string' && /^[0-9a-f-]{36}$/u.test(value.id)
+    && typeof value.device === 'string' && Boolean(value.device.trim())
+    && (value.value === 'ON' || value.value === 'OFF') && isTime(value.expiresAt);
+}
+
+function isTime(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

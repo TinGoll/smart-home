@@ -6,7 +6,10 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
-import { sendAssistantMessage } from '../api/assistant';
+import type { AssistantDecision, AssistantOperatorSession, AssistantPowerProposal } from '@smart-home/shared';
+import { deviceCommandLabels, powerActionLabels } from '@/shared/ui/device-command-labels';
+import { decideAssistantAction, logoutAssistantOperator, sendAssistantMessage } from '../api/assistant';
+import { AssistantOperatorForm } from './AssistantOperatorForm';
 import styles from './assistant-panel.module.css';
 
 interface Message {
@@ -23,7 +26,11 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [pendingMessage, setPendingMessage] = useState<Message | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState('');
+  const [session, setSession] = useState<AssistantOperatorSession | null>(null);
+  const [showLogin, setShowLogin] = useState(false);
+  const [proposal, setProposal] = useState<AssistantPowerProposal | null>(null);
+  const [controlPending, setControlPending] = useState(false);
   const nextMessageId = useRef(0);
   const log = useRef<HTMLDivElement>(null);
 
@@ -34,21 +41,80 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || pendingMessage) return;
+    if (!text || pendingMessage || controlPending) return;
     const question: Message = { id: nextMessageId.current++, role: 'user', text };
     setPendingMessage(question);
-    setError(false);
+    setError('');
     setDraft('');
     try {
-      const reply = await sendAssistantMessage({ message: text });
-      const answer: Message = { id: nextMessageId.current++, role: 'assistant', text: reply };
-      setMessages((current) => current.concat(question, answer).slice(-maxMessages));
+      const reply = await sendAssistantMessage({ message: text }, session?.token);
+      appendReply(reply.reply, question);
+      if (reply.proposal) setProposal(reply.proposal);
+      if (reply.requiresOperator) {
+        setSession(null);
+        setProposal(null);
+        setShowLogin(true);
+        setDraft((current) => current || text);
+      }
     } catch {
-      setError(true);
+      setError('Ассистент сейчас недоступен. Попробуйте отправить сообщение ещё раз.');
       setDraft((current) => current || text);
     } finally {
       setPendingMessage(null);
     }
+  }
+
+  async function decide(decision: AssistantDecision) {
+    if (!session || !proposal || controlPending || pendingMessage) return;
+    setControlPending(true);
+    setError('');
+    try {
+      const outcome = await decideAssistantAction(proposal.id, decision, session.token);
+      setProposal(null);
+      if (outcome === 'session-expired') {
+        setSession(null);
+        setShowLogin(true);
+        appendReply('Сессия оператора истекла. Войдите и отправьте команду снова.');
+      } else if (outcome === 'confirmation-unavailable') {
+        appendReply('Подтверждение недоступно. Отправьте команду снова.');
+      } else if (outcome === 'cancelled') {
+        appendReply('Действие отменено.');
+      } else if (outcome === 'accepted') {
+        appendReply('Команда отправлена. Состояние обновится после отчёта устройства.');
+      } else {
+        appendReply(deviceCommandLabels[outcome] + '.');
+      }
+    } catch {
+      if (decision === 'confirm') {
+        setProposal(null);
+        setError('Не удалось получить результат команды. Проверьте карточку устройства.');
+      } else {
+        setError('Не удалось отменить действие. Попробуйте ещё раз.');
+      }
+    } finally {
+      setControlPending(false);
+    }
+  }
+
+  async function logout() {
+    if (!session || controlPending || pendingMessage) return;
+    setControlPending(true);
+    setError('');
+    try {
+      await logoutAssistantOperator(session.token);
+      setSession(null);
+      setProposal(null);
+      appendReply('Сессия оператора завершена.');
+    } catch {
+      setError('Не удалось завершить сессию. Попробуйте ещё раз.');
+    } finally {
+      setControlPending(false);
+    }
+  }
+
+  function appendReply(text: string, question?: Message) {
+    const answer: Message = { id: nextMessageId.current++, role: 'assistant', text };
+    setMessages((current) => current.concat(question ? [question, answer] : [answer]).slice(-maxMessages));
   }
 
   if (!open) return null;
@@ -57,7 +123,19 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const heading = (
     <div className={styles.heading}>
       <Typography id="assistant-title" component="h2" variant="h6">Ассистент</Typography>
-      <Button size="small" onClick={onClose}>Закрыть</Button>
+      <div className={styles.actions}>
+        {session && (
+          <Button
+            size="small"
+            title={`Сессия оператора до ${new Date(session.expiresAt).toLocaleTimeString('ru-RU')}`}
+            onClick={() => void logout()}
+            disabled={controlPending || Boolean(pendingMessage)}
+          >
+            Выйти
+          </Button>
+        )}
+        <Button size="small" onClick={onClose}>Закрыть</Button>
+      </div>
     </div>
   );
   const chat = (
@@ -78,21 +156,47 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       </div>
       {error && (
         <Typography role="alert" color="error" variant="body2" className={styles.error}>
-          Ассистент сейчас недоступен. Попробуйте отправить сообщение ещё раз.
+          {error}
         </Typography>
       )}
-      <form className={styles.form} onSubmit={submit}>
-        <TextField
-          label="Сообщение"
-          size="small"
-          fullWidth
-          autoFocus
-          slotProps={{ htmlInput: { maxLength: 500 } }}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+      {proposal && (
+        <section aria-label="Подтверждение команды" className={styles.controls}>
+          <Typography variant="body2" fontWeight={650}>{powerActionLabels[proposal.value]} {proposal.device}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Подтвердите до {new Date(proposal.expiresAt).toLocaleTimeString('ru-RU')}.
+          </Typography>
+          <div className={styles.actions}>
+            <Button variant="contained" size="small" onClick={() => void decide('confirm')}
+              disabled={controlPending || Boolean(pendingMessage)}>
+              Подтвердить
+            </Button>
+            <Button size="small" onClick={() => void decide('cancel')} disabled={controlPending || Boolean(pendingMessage)}>
+              Отменить
+            </Button>
+          </div>
+        </section>
+      )}
+      {showLogin ? (
+        <AssistantOperatorForm
+          onLogin={(operator) => { setSession(operator); setShowLogin(false); }}
+          onCancel={() => setShowLogin(false)}
         />
-        <Button type="submit" variant="contained" disabled={Boolean(pendingMessage) || !draft.trim()}>Отправить</Button>
-      </form>
+      ) : (
+        <form className={styles.form} onSubmit={submit}>
+          <TextField
+            label="Сообщение"
+            size="small"
+            fullWidth
+            autoFocus
+            slotProps={{ htmlInput: { maxLength: 500 } }}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Button type="submit" variant="contained" disabled={controlPending || Boolean(pendingMessage) || !draft.trim()}>
+            Отправить
+          </Button>
+        </form>
+      )}
     </>
   );
 

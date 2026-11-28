@@ -170,4 +170,24 @@ export interface AssistantMessage {
 
 export interface AssistantReply {
   reply: string;
+  requiresOperator?: true;
+  proposal?: AssistantPowerProposal;
+}
+
+export interface AssistantOperatorSession {
+  token: string;
+  expiresAt: string;
+}
+
+export interface AssistantPowerProposal {
+  id: string;
+  device: string;
+  value: SwitchState;
+  expiresAt: string;
+}
+
+export type AssistantDecision = 'confirm' | 'cancel';
+
+export interface AssistantActionResult {
+  outcome: DeviceCommandOutcome | 'cancelled';
 }

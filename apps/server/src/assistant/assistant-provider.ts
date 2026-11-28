@@ -1,7 +1,10 @@
+import type { SwitchState } from '@smart-home/shared';
+
 export const ASSISTANT_PROVIDER = Symbol('ASSISTANT_PROVIDER');
 
 export type AssistantIntent =
   | { kind: 'temperature' | 'power'; query: string }
+  | { kind: 'set-power'; query: string; value: SwitchState }
   | { kind: 'unsupported' };
 
 export interface AssistantProvider {

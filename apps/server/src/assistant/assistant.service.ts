@@ -2,14 +2,19 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { AssistantReply, DeviceView } from '@smart-home/shared';
 import { DevicesService } from '../devices/devices.service';
 import { HomeSettingsService } from '../home-settings/home-settings.service';
+import { AssistantControlService } from './assistant-control.service';
 import { ASSISTANT_PROVIDER, normalizeAssistantText, type AssistantProvider } from './assistant-provider';
 
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const deviceKinds = new Map<string, DeviceView['kind']>([
-  ['лампа', 'light'], ['лампы', 'light'], ['свет', 'light'],
-  ['розетка', 'switch'], ['розетки', 'switch'],
+  ['лампа', 'light'], ['лампы', 'light'], ['лампу', 'light'], ['свет', 'light'],
+  ['розетка', 'switch'], ['розетки', 'switch'], ['розетку', 'switch'],
   ['датчик', 'sensor'], ['датчика', 'sensor'], ['датчик температуры', 'sensor'], ['датчика температуры', 'sensor'],
 ]);
+const operatorRequired: AssistantReply = {
+  reply: 'Для управления войдите как оператор и отправьте команду ещё раз.',
+  requiresOperator: true,
+};
 
 @Injectable()
 export class AssistantService {
@@ -17,12 +22,17 @@ export class AssistantService {
     @Inject(ASSISTANT_PROVIDER) private readonly provider: AssistantProvider,
     private readonly devices: DevicesService,
     private readonly homeSettings: HomeSettingsService,
+    private readonly control: AssistantControlService,
   ) {}
 
-  async reply(message: string): Promise<AssistantReply> {
+  async reply(message: string, authorization?: string): Promise<AssistantReply> {
     const intent = await this.provider.interpret(message);
     if (intent.kind === 'unsupported') {
       return { reply: 'Я могу подсказать температуру и состояние питания. Попробуйте «Какая температура?» или «Лампа включена?».' };
+    }
+    if (intent.kind === 'set-power') {
+      if (!this.control.enabled) return { reply: 'Управление через ассистента отключено.' };
+      if (!this.control.isOperator(authorization)) return operatorRequired;
     }
 
     const { rooms, devicePreferences } = await this.homeSettings.read();
@@ -38,27 +48,41 @@ export class AssistantService {
         return { device, name, room };
       });
 
+    const command = intent.kind === 'set-power';
     const query = normalizeAssistantText(intent.query);
-    const exactMatches = query ? candidates.filter(({ device, name }) => matchesName(device, name, query)) : [];
+    const exactMatches = query ? candidates.filter(({ device, name }) => matchesName(device, name, query, command)) : [];
     const qualifier = /^(?:(.+?) )?(?:в|на) (.+)$/u.exec(query);
     const target = (qualifier ? qualifier[1] ?? '' : query).replace(/^у /u, '');
     const roomQuery = qualifier?.[2];
-    const matches = exactMatches.length > 0 ? exactMatches : candidates.filter(({ device, name, room }) =>
+    if (command && !target && exactMatches.length === 0) {
+      return { reply: 'Укажите, какое устройство нужно переключить.' };
+    }
+    const contextualMatches = candidates.filter(({ device, name, room }) =>
       (!roomQuery || matchesRoom(room, roomQuery))
-      && (!target || device.kind === deviceKinds.get(target) || matchesName(device, name, target)));
+      && (!target || device.kind === deviceKinds.get(target) || matchesName(device, name, target, command)));
+    const matches = command ? [...new Set([...exactMatches, ...contextualMatches])]
+      : exactMatches.length > 0 ? exactMatches : contextualMatches;
 
     const [match] = matches;
     if (!match) {
       return { reply: 'Не нашлось подходящего устройства. Проверьте его название или комнату на «Обзоре».' };
     }
     if (matches.length > 1) {
-      return { reply: 'Подходит несколько устройств. Задайте вопрос с точным названием устройства или добавьте комнату.' };
+      return { reply: 'Подходит несколько устройств. Уточните название устройства или добавьте комнату.' };
     }
 
     const { device, name, room } = match;
     const label = room ? `«${name}» (${room})` : `«${name}»`;
+    if (intent.kind === 'set-power' && !this.control.canControl(device, intent.value)) {
+      return { reply: `${label} — управление этим устройством через ассистента недоступно.` };
+    }
     if (device.availability === 'offline') return { reply: `${label} — устройство не в сети.` };
     if (device.availability === 'unknown') return { reply: `${label} — доступность пока неизвестна.` };
+
+    if (intent.kind === 'set-power') {
+      const proposal = this.control.propose(authorization, { deviceId: device.id, value: intent.value }, label);
+      return proposal ? { reply: 'Проверьте устройство и подтвердите действие.', proposal } : operatorRequired;
+    }
 
     const { state, temperature } = device.reportedState;
     if (intent.kind === 'temperature' && temperature !== undefined) {
@@ -71,8 +95,18 @@ export class AssistantService {
   }
 }
 
-function matchesName(device: DeviceView, name: string, target: string): boolean {
-  return normalizeAssistantText(name) === target || normalizeAssistantText(device.friendlyName) === target;
+function matchesName(device: DeviceView, name: string, target: string, command: boolean): boolean {
+  const normalized = normalizeAssistantText(name);
+  return normalized === target || normalizeAssistantText(device.friendlyName) === target
+    || (command && normalized.split(' ').map(accusativeNameWord).join(' ') === target);
+}
+
+function accusativeNameWord(word: string): string {
+  if (word.endsWith('ая')) return word.slice(0, -2) + 'ую';
+  if (word.endsWith('яя')) return word.slice(0, -2) + 'юю';
+  if (word.endsWith('а')) return word.slice(0, -1) + 'у';
+  if (word.endsWith('я')) return word.slice(0, -1) + 'ю';
+  return word;
 }
 
 function matchesRoom(name: string | undefined, query: string): boolean {

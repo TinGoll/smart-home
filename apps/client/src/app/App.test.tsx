@@ -231,6 +231,52 @@ it('opens a full-screen assistant dialog at the mobile breakpoint', async () => 
   expect(screen.queryByRole('dialog', { name: 'Ассистент' })).toBeNull();
 });
 
+it('requires login and an explicit confirmation before an assistant action is submitted', async () => {
+  const sessionToken = 'ab'.repeat(32);
+  const operatorKey = 'cd'.repeat(32);
+  const proposal = {
+    id: '12345678-1234-4234-8234-123456789abc', device: '«Люстра» (Кухня)', value: 'ON',
+    expiresAt: '2030-01-01T10:00:00.000Z',
+  };
+  send.mockResolvedValueOnce(Response.json({ reply: 'Войдите как оператор.', requiresOperator: true }));
+  renderDashboard();
+  showDevices([lamp]);
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  const initialInput = await screen.findByRole('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
+  fireEvent.change(initialInput, { target: { value: 'Включи лампу' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  const keyField = await screen.findByLabelText('Ключ оператора');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(lampSwitch().checked).toBe(false);
+
+  send.mockResolvedValueOnce(Response.json({ token: sessionToken, expiresAt: '2030-01-01T10:15:00.000Z' }));
+  fireEvent.change(keyField, { target: { value: operatorKey } });
+  fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
+  expect(input.value).toBe('Включи лампу');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/session', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ token: operatorKey }),
+  }));
+
+  send.mockResolvedValueOnce(Response.json({ reply: 'Подтвердите действие.', proposal }));
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  const card = await screen.findByRole('region', { name: 'Подтверждение команды' });
+  expect(within(card).getByText('Включить «Люстра» (Кухня)')).toBeTruthy();
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(new Headers(send.mock.calls[2]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
+  expect(lampSwitch().checked).toBe(false);
+
+  send.mockResolvedValueOnce(Response.json({ outcome: 'accepted' }));
+  fireEvent.click(within(card).getByRole('button', { name: 'Подтвердить' }));
+  expect(await screen.findByText('Команда отправлена. Состояние обновится после отчёта устройства.')).toBeTruthy();
+  expect(send).toHaveBeenLastCalledWith(`/api/assistant/confirmations/${proposal.id}`, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ decision: 'confirm' }),
+  }));
+  expect(new Headers(send.mock.calls[3]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
+  expect(screen.queryByRole('region', { name: 'Подтверждение команды' })).toBeNull();
+  expect(lampSwitch().checked).toBe(false);
+});
+
 function renderDashboard() {
   return render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
 }
