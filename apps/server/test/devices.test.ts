@@ -351,6 +351,54 @@ it('runs available scene actions once and reports failures per device', async ()
   expect((await write('POST', item + '/run')).status).toBe(404);
 });
 
+it('keeps live temperatures at a bounded rate and reports broker and bridge status independently', async () => {
+  const monitoring = '/api/monitoring';
+  const history = '/api/telemetry';
+  const sensor = 'zigbee2mqtt/sensor';
+  const start = Date.parse('2026-11-28T13:00:00Z');
+  using clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  expect(await get(monitoring)).toMatchObject({
+    api: 'online', sqlite: 'online', mqtt: 'offline', zigbee: 'offline', knownDevices: 0, onlineDevices: 0,
+  });
+  connectBroker();
+  expect(await get(monitoring)).toMatchObject({ mqtt: 'online', zigbee: 'unknown' });
+  sendCatalog();
+  send('zigbee2mqtt/bridge/state', { state: 'online' }, true);
+  send(`${sensor}/availability`, { state: 'online' }, true);
+  send(sensor, { temperature: 22.5 }, true);
+  expect(await get(history)).toMatchObject({
+    sensors: [{ id: sensorId, friendlyName: 'sensor' }], deviceId: sensorId, points: [],
+  });
+  expect(await get(monitoring)).toMatchObject({ mqtt: 'online', zigbee: 'online', knownDevices: 3, onlineDevices: 1 });
+
+  send(sensor, { temperature: 22.5 });
+  expect(await get(history)).toMatchObject({ points: [{ recordedAt: start, celsius: 22.5 }] });
+  clock.mockReturnValue(start + 1_000);
+  send(sensor, { temperature: 90 });
+  clock.mockReturnValue(start + 15_000);
+  send(sensor, { temperature: -4.25 });
+  expect(await get(history + '?range=hour&deviceId=' + sensorId.toUpperCase())).toMatchObject({
+    intervalMs: 15_000, points: [{ recordedAt: start, celsius: 22.5 }, { recordedAt: start + 15_000, celsius: -4.25 }],
+  });
+  expect(await get(history + '?range=day')).toMatchObject({
+    intervalMs: 300_000, points: [{ recordedAt: start + 15_000, celsius: -4.25 }],
+  });
+
+  send('zigbee2mqtt/bridge/state', { state: 'offline' });
+  expect(await get(monitoring)).toMatchObject({ mqtt: 'online', zigbee: 'offline', onlineDevices: 0 });
+  send(sensor, { temperature: 500 });
+  client.connected = false;
+  client.emit('close');
+  expect(await get(monitoring)).toMatchObject({ mqtt: 'offline', zigbee: 'offline', sqlite: 'online' });
+  expect(await get(history + '?range=hour')).toMatchObject({
+    sensors: [{ id: sensorId, friendlyName: 'sensor' }], points: [
+      { recordedAt: start, celsius: 22.5 }, { recordedAt: start + 15_000, celsius: -4.25 },
+    ],
+  });
+  expect((await fetch(origin + history + '?range=all')).status).toBe(400);
+  expect((await fetch(origin + history + '?deviceId=bad')).status).toBe(400);
+});
+
 function socketUrl(): string {
   return origin.replace(/^http:/, 'ws:') + '/devices/events';
 }

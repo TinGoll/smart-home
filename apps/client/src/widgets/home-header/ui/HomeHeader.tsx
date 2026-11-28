@@ -16,6 +16,7 @@ export function HomeHeader({ status }: { status?: ReactNode }) {
           <NavLink to="/rooms">Комнаты</NavLink>
           <NavLink to="/automations">Автоматизации</NavLink>
           <NavLink to="/scenes">Сцены</NavLink>
+          <NavLink to="/history">История</NavLink>
         </nav>
         {status && <div className={styles.status}>{status}</div>}
       </Container>

@@ -132,3 +132,34 @@ export interface SceneRun {
   sceneName: string;
   results: SceneActionResult[];
 }
+
+export type HistoryRange = 'hour' | 'day' | 'week';
+
+export interface TemperatureSensor {
+  id: string;
+  friendlyName: string;
+}
+
+export interface TemperaturePoint {
+  recordedAt: number;
+  celsius: number;
+}
+
+export interface TemperatureHistory {
+  sensors: TemperatureSensor[];
+  deviceId: string | null;
+  from: number;
+  to: number;
+  intervalMs: number;
+  points: TemperaturePoint[];
+}
+
+export interface MonitoringStatus {
+  api: 'online';
+  mqtt: 'online' | 'offline';
+  zigbee: DeviceAvailability;
+  sqlite: 'online' | 'offline';
+  knownDevices: number;
+  onlineDevices: number;
+  checkedAt: number;
+}

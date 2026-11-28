@@ -8,6 +8,8 @@ import { CreateHomeSettings1795824000000 } from '../home-settings/migrations/179
 import { PruneRoomAssignments1795824000001 } from '../home-settings/migrations/1795824000001-prune-room-assignments';
 import { CreateScenes1795824000003 } from '../scenes/migrations/1795824000003-create-scenes';
 import { sceneEntity } from '../scenes/scenes.entity';
+import { CreateTemperatureSamples1795824000004 } from '../telemetry/migrations/1795824000004-create-temperature-samples';
+import { temperatureSampleEntity } from '../telemetry/temperature-sample.entity';
 
 @Injectable()
 class DatabaseShutdown implements OnApplicationShutdown {
@@ -30,10 +32,12 @@ class DatabaseShutdown implements OnApplicationShutdown {
         timeout: 1_000,
         entities: [
           roomEntity, devicePreferencesEntity, dashboardPreferencesEntity, automationEntity, automationRunEntity, sceneEntity,
+          temperatureSampleEntity,
         ],
         migrations: [
           CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001, CreateAutomations1795824000002,
           CreateScenes1795824000003,
+          CreateTemperatureSamples1795824000004,
         ],
         migrationsRun: true,
         synchronize: false,

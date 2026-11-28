@@ -8,6 +8,7 @@ import { HomePage } from '@/pages/home';
 const RoomsPage = lazy(() => import('@/pages/rooms').then(({ RoomsPage }) => ({ default: RoomsPage })));
 const AutomationsPage = lazy(() => import('@/pages/automations').then(({ AutomationsPage }) => ({ default: AutomationsPage })));
 const ScenesPage = lazy(() => import('@/pages/scenes').then(({ ScenesPage }) => ({ default: ScenesPage })));
+const HistoryPage = lazy(() => import('@/pages/history').then(({ HistoryPage }) => ({ default: HistoryPage })));
 
 const theme = createTheme({
   palette: {
@@ -31,6 +32,7 @@ export function App() {
           <Route path="/rooms" element={<RoomsPage />} />
           <Route path="/automations" element={<AutomationsPage />} />
           <Route path="/scenes" element={<ScenesPage />} />
+          <Route path="/history" element={<HistoryPage />} />
         </Routes>
       </Suspense>
     </ThemeProvider>

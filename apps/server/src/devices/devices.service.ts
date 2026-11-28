@@ -69,6 +69,10 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     return { revision: this.revision, devices: [...this.views.values()] };
   }
 
+  get bridgeAvailability(): DeviceAvailability {
+    return this.bridge;
+  }
+
   onChange(observer: (update: DevicesUpdate) => void): () => void {
     this.observers.add(observer);
     return () => { this.observers.delete(observer); };
