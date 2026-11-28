@@ -163,3 +163,11 @@ export interface MonitoringStatus {
   onlineDevices: number;
   checkedAt: number;
 }
+
+export interface AssistantMessage {
+  message: string;
+}
+
+export interface AssistantReply {
+  reply: string;
+}

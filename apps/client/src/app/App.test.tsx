@@ -173,6 +173,64 @@ it('uses saved names and rooms and hides offline cards when configured', () => {
   expect(screen.getByText('Устройств в сети 1 из 2')).toBeTruthy();
 });
 
+it('answers from the desktop assistant panel and keeps the exchange when reopened', async () => {
+  send.mockResolvedValueOnce(Response.json({ reply: '«Термометр» — 22,5 °C.' }));
+  renderDashboard();
+  const launcher = screen.getByRole('button', { name: 'Ассистент' });
+  fireEvent.click(launcher);
+  const panel = within(await screen.findByRole('complementary', { name: 'Ассистент' }, { timeout: 4_000 }));
+  const submit = panel.getByRole<HTMLButtonElement>('button', { name: 'Отправить' });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(panel.getByRole('textbox', { name: 'Сообщение' }), { target: { value: '  Какая температура?  ' } });
+  fireEvent.click(submit);
+  expect(send).toHaveBeenCalledWith('/api/assistant/messages', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ message: 'Какая температура?' }),
+  }));
+  expect(await panel.findByText('«Термометр» — 22,5 °C.')).toBeTruthy();
+  expect(within(panel.getByRole('log')).getByText('Какая температура?')).toBeTruthy();
+
+  fireEvent.click(panel.getByRole('button', { name: 'Закрыть' }));
+  expect(screen.queryByRole('complementary', { name: 'Ассистент' })).toBeNull();
+  expect(document.activeElement).toBe(launcher);
+  fireEvent.click(launcher);
+  expect(screen.getByText('«Термометр» — 22,5 °C.')).toBeTruthy();
+});
+
+it('restores the failed question and still lets the user control the lamp manually', async () => {
+  send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  renderDashboard();
+  showDevices([lamp]);
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
+  const submit = screen.getByRole('button', { name: 'Отправить' });
+  fireEvent.change(input, { target: { value: 'Лампа включена?' } });
+  fireEvent.click(submit);
+  expect((await screen.findByRole('alert')).textContent).toContain('Ассистент сейчас недоступен');
+  expect(input.value).toBe('Лампа включена?');
+
+  send.mockResolvedValueOnce(new Response(null, { status: 202 }));
+  await act(async () => { fireEvent.click(lampSwitch()); });
+  expect(send).toHaveBeenLastCalledWith('/devices/0x0200000000000001/commands', expect.objectContaining({ method: 'POST' }));
+
+  send.mockResolvedValueOnce(Response.json({ reply: '«Лампа» — питание выключено.' }));
+  fireEvent.click(submit);
+  expect(await screen.findByText('«Лампа» — питание выключено.')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(within(screen.getByRole('log')).getAllByText('Лампа включена?')).toHaveLength(1);
+});
+
+it('opens a full-screen assistant dialog at the mobile breakpoint', async () => {
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+    media: query, matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })));
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Ассистент' }, { timeout: 4_000 });
+  expect(within(dialog).getByRole('textbox', { name: 'Сообщение' })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть' }));
+  expect(screen.queryByRole('dialog', { name: 'Ассистент' })).toBeNull();
+});
+
 function renderDashboard() {
   return render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
 }

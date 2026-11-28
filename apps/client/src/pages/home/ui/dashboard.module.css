@@ -20,12 +20,32 @@
   padding-block: clamp(32px, 5vw, 64px);
 }
 
-.dashboard .pageTitle {
+.pageHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-bottom: 32px;
+}
+
+.dashboard .pageTitle {
   font-size: clamp(2rem, 4vw, 2.625rem);
   font-weight: 700;
   line-height: 1.12;
   letter-spacing: -0.035em;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+@media (min-width: 900px) {
+  .workspace[data-assistant-open='true'] {
+    grid-template-columns: minmax(0, 1fr) minmax(330px, 360px);
+  }
 }
 
 .sectionHeader {

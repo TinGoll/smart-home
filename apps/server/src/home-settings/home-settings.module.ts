@@ -7,5 +7,6 @@ import { HomeSettingsService } from './home-settings.service';
   imports: [DatabaseModule],
   controllers: [HomeSettingsController],
   providers: [HomeSettingsService],
+  exports: [HomeSettingsService],
 })
 export class HomeSettingsModule {}
