@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { join } from 'node:path';
-import { readMqttPort, readServerPort, readSqlitePath } from '../src/config';
+import { readAutomationTimeZone, readMqttPort, readServerPort, readSqlitePath } from '../src/config';
 
 describe.each([
   ['SERVER_PORT', 3000, readServerPort],
@@ -28,4 +28,11 @@ it('resolves the default and relative SQLite paths from the repository root', ()
 
 it.each(['', ' ', ':memory:', 'home.txt'])('rejects SQLite path %j', (path) => {
   expect(() => readSqlitePath(path)).toThrow('SQLITE_PATH');
+});
+
+it('uses the system time zone by default and accepts a configured named zone', () => {
+  expect(readAutomationTimeZone(undefined)).toBe(new Intl.DateTimeFormat().resolvedOptions().timeZone);
+  expect(readAutomationTimeZone('Europe/Moscow')).toBe('Europe/Moscow');
+  expect(() => readAutomationTimeZone('+00:00')).toThrow('AUTOMATIONS_TIME_ZONE');
+  expect(() => readAutomationTimeZone('Europe/Unknown')).toThrow('AUTOMATIONS_TIME_ZONE');
 });

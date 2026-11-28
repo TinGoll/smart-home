@@ -1,22 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import {
-  ConflictException, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit,
-} from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { DashboardPreferences, DevicePreferences, HomeSettings, Room } from '@smart-home/shared';
-import { DataSource, QueryFailedError } from 'typeorm';
-import { dashboardPreferencesEntity, devicePreferencesEntity, roomEntity } from './home-settings.data-source';
+import { DataSource } from 'typeorm';
+import { isSqliteError } from '../database/sqlite-error';
+import { dashboardPreferencesEntity, devicePreferencesEntity, roomEntity } from './home-settings.entities';
 
 @Injectable()
-export class HomeSettingsService implements OnModuleInit, OnModuleDestroy {
+export class HomeSettingsService {
   constructor(private readonly database: DataSource) {}
-
-  async onModuleInit(): Promise<void> {
-    await this.database.initialize();
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    if (this.database.isInitialized) await this.database.destroy();
-  }
 
   async read(): Promise<HomeSettings> {
     const [rooms, devicePreferences, dashboard] = await Promise.all([
@@ -77,8 +68,4 @@ export class HomeSettingsService implements OnModuleInit, OnModuleDestroy {
 function rethrowRoomNameError(error: unknown): never {
   if (isSqliteError(error, 'SQLITE_CONSTRAINT_UNIQUE')) throw new ConflictException('Room name already exists');
   throw error;
-}
-
-function isSqliteError(error: unknown, code: string): boolean {
-  return error instanceof QueryFailedError && 'code' in error.driverError && error.driverError.code === code;
 }

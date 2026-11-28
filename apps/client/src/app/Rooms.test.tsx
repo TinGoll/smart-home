@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 it('creates a room, saves device preferences and applies them on the dashboard', async () => {
+  await import('@/pages/rooms');
   vi.mocked(watchDevices).mockImplementation((receive) => {
     receive({ status: 'live', devices: [lamp] });
     return vi.fn();

@@ -6,6 +6,7 @@ import { NestFactory } from '@nestjs/core';
 import { MqttClient } from 'mqtt';
 import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module';
+import * as config from '../src/config';
 import { DevicesService } from '../src/devices/devices.service';
 
 const lampId = '0x02000000000000af';
@@ -22,6 +23,7 @@ const published = jest.fn<MqttClient['publishAsync']>();
 const subscribed = jest.fn<MqttClient['subscribeAsync']>();
 
 beforeEach(async () => {
+  jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   published.mockReset().mockResolvedValue(undefined);
   subscribed.mockReset().mockResolvedValue([]);
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
@@ -224,6 +226,60 @@ it('rejects an external browser origin and closes a client that sends applicatio
   const closed = once(local, 'close', { signal: AbortSignal.timeout(2_000) });
   local.send('{}');
   expect((await closed)[0]).toBe(1008);
+});
+
+it('runs a configured temperature crossing once, ignores retained values and honours disabling', async () => {
+  const path = '/api/automations';
+  const sensorTopic = 'zigbee2mqtt/sensor';
+  announceLamp();
+  send(sensorTopic, { temperature: 20 }, true);
+  send(`${sensorTopic}/availability`, { state: 'online' }, true);
+  const draft = {
+    name: 'Когда станет теплее', enabled: true,
+    trigger: { kind: 'temperature', deviceId: sensorId, comparison: 'above', threshold: 25 },
+    action: { deviceId: lampId, value: 'ON' },
+  };
+  const write = (method: 'POST' | 'PUT' | 'DELETE', suffix: string, body?: unknown) => fetch(origin + path + suffix, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  expect((await write('POST', '', { ...draft, action: { deviceId: sensorId, value: 'ON' } })).status).toBe(400);
+  expect((await write('POST', '', { ...draft, trigger: { kind: 'daily', time: '24:00' } })).status).toBe(400);
+
+  const response = await write('POST', '', draft);
+  expect(response.status).toBe(201);
+  const rule: unknown = await response.json();
+  if (typeof rule !== 'object' || rule === null || !('id' in rule) || typeof rule.id !== 'string') {
+    throw new Error('Expected automation ID');
+  }
+  send(sensorTopic, { temperature: 28 }, true);
+  send(sensorTopic, { temperature: 25 });
+  expect(await get(path)).toMatchObject({ runs: [] });
+  expect(published).not.toHaveBeenCalled();
+  send(sensorTopic, { temperature: 26 });
+  send(sensorTopic, { temperature: 26 });
+  send(sensorTopic, { temperature: 29 });
+  expect(await get(path)).toMatchObject({
+    runs: [{ ruleId: rule.id, ruleName: draft.name, outcome: 'accepted' }],
+  });
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledWith(`${lampTopic}/set`, '{"state":"ON"}', { qos: 0, retain: false });
+  expect(await get(lampPath)).toMatchObject({ reportedState: { state: 'OFF' }, pendingCommand: { value: 'ON' } });
+  send(lampTopic, { state: 'ON' });
+  expect(await get(lampPath)).toMatchObject({ reportedState: { state: 'ON' }, pendingCommand: null });
+
+  send(sensorTopic, { temperature: 22 });
+  send(`${sensorTopic}/availability`, { state: 'offline' });
+  send(`${sensorTopic}/availability`, { state: 'online' });
+  send(sensorTopic, { temperature: 28 });
+  expect(await get(path)).toMatchObject({ runs: [{ outcome: 'accepted' }] });
+
+  expect((await write('PUT', `/${rule.id}/enabled`, { enabled: false })).status).toBe(204);
+  send(sensorTopic, { temperature: 22 });
+  send(sensorTopic, { temperature: 26 });
+  expect(await get(path)).toMatchObject({ rules: [{ id: rule.id, enabled: false }], runs: [{ outcome: 'accepted' }] });
+  expect(published).toHaveBeenCalledTimes(1);
+  expect((await write('DELETE', `/${rule.id}`)).status).toBe(204);
+  expect(await get(path)).toMatchObject({ rules: [], runs: [{ ruleName: draft.name }] });
 });
 
 function socketUrl(): string {

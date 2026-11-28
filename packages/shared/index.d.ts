@@ -75,3 +75,34 @@ export interface HomeSettings {
   devicePreferences: (DevicePreferences & { deviceId: string })[];
   dashboard: DashboardPreferences;
 }
+
+export type AutomationTrigger =
+  | { kind: 'temperature'; deviceId: string; comparison: 'above' | 'below'; threshold: number }
+  | { kind: 'daily'; time: string };
+
+export interface AutomationDraft {
+  name: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  action: { deviceId: string; value: SwitchState };
+}
+
+export interface AutomationRule extends AutomationDraft {
+  id: string;
+}
+
+export type AutomationOutcome = CommandReceipt['status'] | 'unavailable' | 'busy' | 'invalid-device' | 'failed';
+
+export interface AutomationRun {
+  id: number;
+  ruleId: string;
+  ruleName: string;
+  occurredAt: string;
+  outcome: AutomationOutcome;
+}
+
+export interface AutomationsView {
+  rules: AutomationRule[];
+  runs: AutomationRun[];
+  timeZone: string;
+}

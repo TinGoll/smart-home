@@ -1,0 +1,38 @@
+import { Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import { readSqlitePath } from '../config';
+import { automationEntity, automationRunEntity } from '../automations/automations.entities';
+import { CreateAutomations1795824000002 } from '../automations/migrations/1795824000002-create-automations';
+import { dashboardPreferencesEntity, devicePreferencesEntity, roomEntity } from '../home-settings/home-settings.entities';
+import { CreateHomeSettings1795824000000 } from '../home-settings/migrations/1795824000000-create-home-settings';
+import { PruneRoomAssignments1795824000001 } from '../home-settings/migrations/1795824000001-prune-room-assignments';
+
+@Injectable()
+class DatabaseShutdown implements OnApplicationShutdown {
+  constructor(private readonly database: DataSource) {}
+
+  async onApplicationShutdown(): Promise<void> {
+    if (this.database.isInitialized) await this.database.destroy();
+  }
+}
+
+@Module({
+  providers: [
+    DatabaseShutdown,
+    {
+      provide: DataSource,
+      useFactory: () => new DataSource({
+        type: 'better-sqlite3',
+        database: readSqlitePath(process.env.SQLITE_PATH),
+        enableWAL: true,
+        timeout: 1_000,
+        entities: [roomEntity, devicePreferencesEntity, dashboardPreferencesEntity, automationEntity, automationRunEntity],
+        migrations: [CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001, CreateAutomations1795824000002],
+        migrationsRun: true,
+        synchronize: false,
+      }).initialize(),
+    },
+  ],
+  exports: [DataSource],
+})
+export class DatabaseModule {}

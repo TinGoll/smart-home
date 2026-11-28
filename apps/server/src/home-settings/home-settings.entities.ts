@@ -1,7 +1,5 @@
 import type { DashboardPreferences, DevicePreferences, Room } from '@smart-home/shared';
-import { DataSource, EntitySchema } from 'typeorm';
-import { CreateHomeSettings1795824000000 } from './migrations/1795824000000-create-home-settings';
-import { PruneRoomAssignments1795824000001 } from './migrations/1795824000001-prune-room-assignments';
+import { EntitySchema } from 'typeorm';
 
 export const roomEntity = new EntitySchema<Room & { nameKey: string }>({
   name: 'Room',
@@ -38,16 +36,3 @@ export const dashboardPreferencesEntity = new EntitySchema<DashboardPreferences 
     showOfflineDevices: { name: 'show_offline_devices', type: Boolean, default: true },
   },
 });
-
-export function createHomeSettingsDataSource(database: string): DataSource {
-  return new DataSource({
-    type: 'better-sqlite3',
-    database,
-    enableWAL: true,
-    timeout: 1_000,
-    entities: [roomEntity, devicePreferencesEntity, dashboardPreferencesEntity],
-    migrations: [CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001],
-    migrationsRun: true,
-    synchronize: false,
-  });
-}

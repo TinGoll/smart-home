@@ -14,6 +14,7 @@ export function HomeHeader({ status }: { status?: ReactNode }) {
         <nav className={styles.navigation} aria-label="Основная навигация">
           <NavLink to="/" end>Обзор</NavLink>
           <NavLink to="/rooms">Комнаты</NavLink>
+          <NavLink to="/automations">Автоматизации</NavLink>
         </nav>
         {status && <div className={styles.status}>{status}</div>}
       </Container>

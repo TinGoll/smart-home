@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '^/devices(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}`, ws: true },
         '^/home-settings(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}` },
+        '^/api/automations(?:[/?]|$)': { target: `http://127.0.0.1:${serverPort}` },
       },
     },
     test: { environment: 'jsdom' },

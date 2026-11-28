@@ -6,6 +6,7 @@ import { Route, Routes } from 'react-router';
 import { HomePage } from '@/pages/home';
 
 const RoomsPage = lazy(() => import('@/pages/rooms').then(({ RoomsPage }) => ({ default: RoomsPage })));
+const AutomationsPage = lazy(() => import('@/pages/automations').then(({ AutomationsPage }) => ({ default: AutomationsPage })));
 
 const theme = createTheme({
   palette: {
@@ -23,14 +24,13 @@ export function App() {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/rooms" element={(
-          <Suspense fallback={<Typography role="status" sx={{ p: 3 }}>Загрузка…</Typography>}>
-            <RoomsPage />
-          </Suspense>
-        )} />
-      </Routes>
+      <Suspense fallback={<Typography role="status" sx={{ p: 3 }}>Загрузка…</Typography>}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/rooms" element={<RoomsPage />} />
+          <Route path="/automations" element={<AutomationsPage />} />
+        </Routes>
+      </Suspense>
     </ThemeProvider>
   );
 }

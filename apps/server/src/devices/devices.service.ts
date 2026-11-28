@@ -29,6 +29,12 @@ interface EarlyReports {
 const commandTimeoutMs = 10_000;
 const maxBufferedDevices = 256;
 
+export interface TemperatureReport {
+  deviceId: string;
+  friendlyName: string;
+  value: number;
+}
+
 @Injectable()
 export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private devices = new Map<string, DeviceEntry>();
@@ -36,6 +42,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private readonly earlyReports = new Map<string, EarlyReports>();
   private readonly views = new Map<string, DeviceView>();
   private readonly observers = new Set<(update: DevicesUpdate) => void>();
+  private readonly temperatureObservers = new Set<(report: TemperatureReport) => void>();
   private revision = 0;
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private nextDeadline = Infinity;
@@ -64,6 +71,11 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   onChange(observer: (update: DevicesUpdate) => void): () => void {
     this.observers.add(observer);
     return () => { this.observers.delete(observer); };
+  }
+
+  onTemperatureReport(observer: (report: TemperatureReport) => void): () => void {
+    this.temperatureObservers.add(observer);
+    return () => { this.temperatureObservers.delete(observer); };
   }
 
   get(id: string): DeviceView {
@@ -197,6 +209,15 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         if (event.availability === 'offline') device.pending = undefined;
       }
       this.publishViews([device]);
+      if (event.type === 'report' && !event.retained && event.report.temperature !== undefined
+          && device.reportedState.temperature === event.report.temperature && this.availability(device) === 'online') {
+        const report: TemperatureReport = {
+          deviceId: device.definition.id,
+          friendlyName: device.definition.friendlyName,
+          value: event.report.temperature,
+        };
+        for (const observer of this.temperatureObservers) observer(report);
+      }
     } else {
       this.buffer(event);
     }

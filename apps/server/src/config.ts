@@ -16,6 +16,16 @@ export function readSqlitePath(value: string | undefined): string {
   return resolve(__dirname, '../../..', path);
 }
 
+export function readAutomationTimeZone(value: string | undefined): string {
+  const timeZone = value ?? new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    if (!/^[A-Za-z][\w/+-]*$/.test(timeZone)) throw new Error();
+    return new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
+  } catch {
+    throw new Error('AUTOMATIONS_TIME_ZONE must be an IANA time zone');
+  }
+}
+
 function readPort(value: string | undefined, defaultPort: number, name: string): number {
   if (value === undefined) return defaultPort;
 
