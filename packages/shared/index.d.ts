@@ -44,6 +44,13 @@ export interface CommandReceipt extends SetDeviceCommand {
   status: 'accepted' | 'already-reported';
 }
 
+export interface DevicePowerAction {
+  deviceId: string;
+  value: SwitchState;
+}
+
+export type DeviceCommandOutcome = CommandReceipt['status'] | 'unavailable' | 'busy' | 'invalid-device' | 'failed';
+
 export interface DevicesSnapshot {
   revision: number;
   devices: DeviceView[];
@@ -84,14 +91,14 @@ export interface AutomationDraft {
   name: string;
   enabled: boolean;
   trigger: AutomationTrigger;
-  action: { deviceId: string; value: SwitchState };
+  action: DevicePowerAction;
 }
 
 export interface AutomationRule extends AutomationDraft {
   id: string;
 }
 
-export type AutomationOutcome = CommandReceipt['status'] | 'unavailable' | 'busy' | 'invalid-device' | 'failed';
+export type AutomationOutcome = DeviceCommandOutcome;
 
 export interface AutomationRun {
   id: number;
@@ -105,4 +112,23 @@ export interface AutomationsView {
   rules: AutomationRule[];
   runs: AutomationRun[];
   timeZone: string;
+}
+
+export interface SceneDraft {
+  name: string;
+  actions: DevicePowerAction[];
+}
+
+export interface Scene extends SceneDraft {
+  id: string;
+}
+
+export interface SceneActionResult extends DevicePowerAction {
+  outcome: DeviceCommandOutcome;
+}
+
+export interface SceneRun {
+  sceneId: string;
+  sceneName: string;
+  results: SceneActionResult[];
 }

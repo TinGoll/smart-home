@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { WebSocket, WebSocketServer } from 'ws';
+import { allowsLocalOrigin } from '../http/local-origin';
 import { DevicesService } from './devices.service';
 
 const maxClients = 32;
@@ -22,7 +23,7 @@ export class DevicesSocket implements OnApplicationBootstrap, OnModuleDestroy {
     const awaitingPong = new WeakSet<WebSocket>();
     const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       if (request.url !== '/devices/events') return rejectUpgrade(socket, '404 Not Found');
-      if (request.headers.origin !== undefined && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(request.headers.origin)) {
+      if (!allowsLocalOrigin(request.headers.origin)) {
         return rejectUpgrade(socket, '403 Forbidden');
       }
       if (server.clients.size >= maxClients) return rejectUpgrade(socket, '503 Service Unavailable');

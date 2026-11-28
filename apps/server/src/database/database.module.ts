@@ -6,6 +6,8 @@ import { CreateAutomations1795824000002 } from '../automations/migrations/179582
 import { dashboardPreferencesEntity, devicePreferencesEntity, roomEntity } from '../home-settings/home-settings.entities';
 import { CreateHomeSettings1795824000000 } from '../home-settings/migrations/1795824000000-create-home-settings';
 import { PruneRoomAssignments1795824000001 } from '../home-settings/migrations/1795824000001-prune-room-assignments';
+import { CreateScenes1795824000003 } from '../scenes/migrations/1795824000003-create-scenes';
+import { sceneEntity } from '../scenes/scenes.entity';
 
 @Injectable()
 class DatabaseShutdown implements OnApplicationShutdown {
@@ -26,8 +28,13 @@ class DatabaseShutdown implements OnApplicationShutdown {
         database: readSqlitePath(process.env.SQLITE_PATH),
         enableWAL: true,
         timeout: 1_000,
-        entities: [roomEntity, devicePreferencesEntity, dashboardPreferencesEntity, automationEntity, automationRunEntity],
-        migrations: [CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001, CreateAutomations1795824000002],
+        entities: [
+          roomEntity, devicePreferencesEntity, dashboardPreferencesEntity, automationEntity, automationRunEntity, sceneEntity,
+        ],
+        migrations: [
+          CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001, CreateAutomations1795824000002,
+          CreateScenes1795824000003,
+        ],
         migrationsRun: true,
         synchronize: false,
       }).initialize(),

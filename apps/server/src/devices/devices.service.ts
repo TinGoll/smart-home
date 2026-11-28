@@ -3,6 +3,7 @@ import {
   BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException,
   type OnModuleDestroy, type OnModuleInit,
 } from '@nestjs/common';
+import type { DeviceCommandOutcome, DevicePowerAction, SwitchState } from '@smart-home/shared';
 import type { ZigbeeEvent } from '../zigbee/zigbee.messages';
 import { ZigbeeService } from '../zigbee/zigbee.service';
 import type {
@@ -83,10 +84,25 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     return this.view(this.find(id));
   }
 
+  validatePowerAction({ deviceId, value }: DevicePowerAction): void {
+    this.requireWritableDevice(deviceId, value);
+  }
+
+  async dispatchPowerAction({ deviceId, value }: DevicePowerAction): Promise<DeviceCommandOutcome> {
+    try {
+      const receipt = await this.command(deviceId, { property: 'state', value });
+      return receipt.status;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) return 'unavailable';
+      if (error instanceof ConflictException) return 'busy';
+      if (error instanceof BadRequestException || error instanceof NotFoundException) return 'invalid-device';
+      return 'failed';
+    }
+  }
+
   async command(id: string, command: SetDeviceCommand): Promise<CommandReceipt> {
     this.expireIfDue();
-    const device = this.find(id);
-    if (!canSetState(device.definition)) throw new BadRequestException('Device state cannot be set');
+    const device = this.requireWritableDevice(id, command.value);
     const availability = this.availability(device);
     if (availability !== 'online') throw new ServiceUnavailableException(`Device availability is ${availability}`);
 
@@ -124,6 +140,12 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private find(id: string): DeviceEntry {
     const device = this.devices.get(id);
     if (!device) throw new NotFoundException('Device not found');
+    return device;
+  }
+
+  private requireWritableDevice(id: string, value: SwitchState): DeviceEntry {
+    const device = this.find(id);
+    if (!canSetState(device.definition, value)) throw new BadRequestException('Device state cannot be set');
     return device;
   }
 
@@ -263,7 +285,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         definition,
         availability: early?.availability ?? (sameName ? previous.availability : 'unknown'),
         reportedState: supportedReport(definition, early?.reportedState ?? previous?.reportedState ?? {}),
-        pending: sameName && canSetState(definition) ? previous.pending : undefined,
+        pending: sameName && previous.pending && canSetState(definition, previous.pending.value) ? previous.pending : undefined,
       };
       byId.set(definition.id, device);
       byName.set(definition.friendlyName, device);
@@ -315,6 +337,6 @@ function supportedReport(device: DeviceDefinition, report: ReportedState): Repor
   return supported;
 }
 
-function canSetState(device: DeviceDefinition): boolean {
-  return device.capabilities.some((capability) => capability.property === 'state' && capability.writable);
+function canSetState(device: DeviceDefinition, value: SwitchState): boolean {
+  return device.capabilities.some((item) => item.property === 'state' && item.writable && item.values.includes(value));
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AutomationOutcome, AutomationRule } from '@smart-home/shared';
+import type { AutomationRule } from '@smart-home/shared';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Container from '@mui/material/Container';
@@ -16,17 +16,10 @@ import {
 } from '@/shared/api/automations';
 import { useHomeSettings } from '@/shared/api/home-settings';
 import { useDeviceStream } from '@/shared/api/use-device-stream';
+import { deviceCommandLabels } from '@/shared/ui/device-command-labels';
 import { HomeHeader } from '@/widgets/home-header';
 import { AutomationForm } from './AutomationForm';
 
-const runLabels: Record<AutomationOutcome, string> = {
-  accepted: 'Команда отправлена в MQTT',
-  'already-reported': 'Нужное состояние уже было известно',
-  unavailable: 'Устройство или связь недоступны',
-  busy: 'Уже выполняется другая команда',
-  'invalid-device': 'Устройство отсутствует или действие недоступно',
-  failed: 'Команду отправить не удалось',
-};
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 
 export function AutomationsPage() {
@@ -122,7 +115,7 @@ export function AutomationsPage() {
                         {formatDate?.format(new Date(run.occurredAt))}
                       </Typography>
                     </Stack>
-                    <Typography variant="body2" color="text.secondary">{runLabels[run.outcome]}</Typography>
+                    <Typography variant="body2" color="text.secondary">{deviceCommandLabels[run.outcome]}</Typography>
                   </Paper>
                 ))}
               </Stack>

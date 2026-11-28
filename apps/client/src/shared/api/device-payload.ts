@@ -1,4 +1,10 @@
-import type { DeviceCapability, DeviceView, DevicesSnapshot, DevicesUpdate } from '@smart-home/shared';
+import type { DeviceCapability, DeviceCommandOutcome, DeviceView, DevicesSnapshot, DevicesUpdate } from '@smart-home/shared';
+
+const commandOutcomes = new Set<unknown>(['accepted', 'already-reported', 'unavailable', 'busy', 'invalid-device', 'failed']);
+
+export function isDeviceCommandOutcome(value: unknown): value is DeviceCommandOutcome {
+  return commandOutcomes.has(value);
+}
 
 export async function getDevicesSnapshot(signal: AbortSignal): Promise<DevicesSnapshot> {
   const response = await fetch('/devices', { signal, cache: 'no-store' });
@@ -53,7 +59,7 @@ function isRevision(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isDeviceId(value: unknown): value is string {
+export function isDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^0x[0-9a-f]{16}$/.test(value);
 }
 

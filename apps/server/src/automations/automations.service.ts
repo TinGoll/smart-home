@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException,
+  BadRequestException, Inject, Injectable, Logger, NotFoundException,
   type OnApplicationBootstrap, type OnModuleDestroy,
 } from '@nestjs/common';
-import type { AutomationDraft, AutomationOutcome, AutomationRule, AutomationsView, DevicesUpdate } from '@smart-home/shared';
+import type { AutomationDraft, AutomationRule, AutomationsView, DevicesUpdate } from '@smart-home/shared';
 import { DevicesService, type TemperatureReport } from '../devices/devices.service';
 import { AUTOMATION_TIME_ZONE, createScheduleFormatter, crossesThreshold, readScheduleSlot } from './automation-triggers';
 import { AutomationsRepository } from './automations.repository';
@@ -58,11 +58,7 @@ export class AutomationsService implements OnApplicationBootstrap, OnModuleDestr
   }
 
   async create(draft: AutomationDraft): Promise<AutomationRule> {
-    const target = this.devices.get(draft.action.deviceId);
-    if (!target.capabilities.some((item) => item.property === 'state' && item.writable
-        && item.values.includes(draft.action.value))) {
-      throw new BadRequestException('The selected device cannot perform this action');
-    }
+    this.devices.validatePowerAction(draft.action);
     if (draft.trigger.kind === 'temperature') {
       const source = this.devices.get(draft.trigger.deviceId);
       if (!source.capabilities.some((item) => item.property === 'temperature')) {
@@ -126,7 +122,7 @@ export class AutomationsService implements OnApplicationBootstrap, OnModuleDestr
       if (this.rules.get(rule.id) !== rule || this.stopping) return;
       if (date && !await this.repository.claimDate(rule.id, date)) return;
       if (this.rules.get(rule.id) !== rule || this.stopping) return;
-      const outcome = await this.runAction(rule.action);
+      const outcome = await this.devices.dispatchPowerAction(rule.action);
       await this.repository.record({
         ruleId: rule.id,
         ruleName: rule.name,
@@ -139,17 +135,5 @@ export class AutomationsService implements OnApplicationBootstrap, OnModuleDestr
       this.running.delete(rule.id);
     });
     this.running.set(rule.id, run);
-  }
-
-  private async runAction(action: AutomationRule['action']): Promise<AutomationOutcome> {
-    try {
-      const receipt = await this.devices.command(action.deviceId, { property: 'state', value: action.value });
-      return receipt.status;
-    } catch (error) {
-      if (error instanceof ServiceUnavailableException) return 'unavailable';
-      if (error instanceof ConflictException) return 'busy';
-      if (error instanceof BadRequestException || error instanceof NotFoundException) return 'invalid-device';
-      return 'failed';
-    }
   }
 }

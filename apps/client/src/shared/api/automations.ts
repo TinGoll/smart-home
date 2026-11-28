@@ -1,11 +1,10 @@
 import type { AutomationDraft, AutomationRule, AutomationRun, AutomationsView } from '@smart-home/shared';
 import useSWR from 'swr';
+import { isDeviceCommandOutcome, isDeviceId } from './device-payload';
 
 const endpoint = '/api/automations';
 const ruleId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const deviceId = /^0x[0-9a-f]{16}$/;
 const timeFormat = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const outcomes = new Set<unknown>(['accepted', 'already-reported', 'unavailable', 'busy', 'invalid-device', 'failed']);
 
 export class AutomationRequestError extends Error {
   constructor(readonly status: number) {
@@ -70,11 +69,7 @@ function isRun(value: unknown): value is AutomationRun {
   return isRecord(value) && typeof value.id === 'number' && Number.isSafeInteger(value.id)
     && typeof value.ruleId === 'string' && ruleId.test(value.ruleId) && typeof value.ruleName === 'string'
     && typeof value.occurredAt === 'string' && Number.isFinite(Date.parse(value.occurredAt))
-    && outcomes.has(value.outcome);
-}
-
-function isDeviceId(value: unknown): boolean {
-  return typeof value === 'string' && deviceId.test(value);
+    && isDeviceCommandOutcome(value.outcome);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

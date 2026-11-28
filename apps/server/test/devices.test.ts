@@ -282,6 +282,75 @@ it('runs a configured temperature crossing once, ignores retained values and hon
   expect(await get(path)).toMatchObject({ rules: [], runs: [{ ruleName: draft.name }] });
 });
 
+it('runs available scene actions once and reports failures per device', async () => {
+  const path = '/api/scenes';
+  const actions = [{ deviceId: lampId, value: 'ON' }, { deviceId: outletId, value: 'ON' }];
+  announceLamp();
+  send('zigbee2mqtt/outlet/availability', { state: 'offline' });
+  const write = (method: 'POST' | 'PUT' | 'DELETE', suffix: string, body?: unknown, requestOrigin?: string) =>
+    fetch(origin + path + suffix, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(requestOrigin ? { Origin: requestOrigin } : {}) },
+      body: JSON.stringify(body),
+    });
+
+  for (const invalid of [
+    [],
+    [{ deviceId: sensorId, value: 'ON' }],
+    [{ deviceId: lampId, value: 'TOGGLE' }],
+    [...actions, { deviceId: lampId.toUpperCase(), value: 'OFF' }],
+    Array.from({ length: 17 }, () => actions[0]),
+  ]) {
+    expect((await write('POST', '', { name: 'Проверка', actions: invalid })).status).toBe(400);
+  }
+  const response = await write('POST', '', { name: '  Вечер  ', actions });
+  expect(response.status).toBe(201);
+  const scene: unknown = await response.json();
+  if (typeof scene !== 'object' || scene === null || !('id' in scene) || typeof scene.id !== 'string') {
+    throw new Error('Expected scene ID');
+  }
+  const item = '/' + scene.id;
+  expect(await get(path)).toEqual([{ id: scene.id, name: 'Вечер', actions }]);
+  expect((await write('POST', item + '/run', undefined, 'https://example.com')).status).toBe(403);
+  expect(published).not.toHaveBeenCalled();
+
+  let finishPublish = () => {};
+  let startPublish = () => {};
+  const started = new Promise<void>((resolve) => { startPublish = resolve; });
+  published.mockImplementationOnce(() => new Promise((resolve) => {
+    finishPublish = () => resolve(undefined);
+    startPublish();
+  }));
+  const inFlight = write('POST', item + '/run');
+  try {
+    await started;
+    expect((await write('POST', item + '/run')).status).toBe(409);
+  } finally {
+    finishPublish();
+  }
+  const run = await inFlight;
+  expect(run.status).toBe(200);
+  expect(await run.json()).toEqual({
+    sceneId: scene.id,
+    sceneName: 'Вечер',
+    results: [{ ...actions[0], outcome: 'accepted' }, { ...actions[1], outcome: 'unavailable' }],
+  });
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledWith(`${lampTopic}/set`, '{"state":"ON"}', { qos: 0, retain: false });
+  expect(await get(lampPath)).toMatchObject({ reportedState: { state: 'OFF' }, pendingCommand: { value: 'ON' } });
+  send(lampTopic, { state: 'ON' });
+
+  send('zigbee2mqtt/bridge/devices', [lamp()]);
+  expect((await write('PUT', item, { name: 'Тихий вечер', actions })).status).toBe(204);
+  const rerun = await write('POST', item + '/run');
+  expect(await rerun.json()).toMatchObject({
+    sceneName: 'Тихий вечер', results: [{ outcome: 'already-reported' }, { outcome: 'invalid-device' }],
+  });
+  expect(published).toHaveBeenCalledTimes(1);
+  expect((await write('DELETE', item)).status).toBe(204);
+  expect((await write('POST', item + '/run')).status).toBe(404);
+});
+
 function socketUrl(): string {
   return origin.replace(/^http:/, 'ws:') + '/devices/events';
 }
