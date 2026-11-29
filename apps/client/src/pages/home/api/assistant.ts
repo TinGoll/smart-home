@@ -26,13 +26,13 @@ export async function sendAssistantMessage(message: AssistantMessage, sessionTok
 
 export function getAssistantMessageError(error: unknown): string {
   const status = error instanceof AssistantMessageError ? error.status : undefined;
-  if (status === 429) return 'У ассистента слишком много запросов. Подождите немного и отправьте сообщение ещё раз.';
-  if (status === 502) return 'OpenRouter вернул ответ, который не удалось прочитать. Отправьте сообщение ещё раз.';
-  if (status === 503) return 'Облачный чат временно недоступен. Если ошибка повторяется, проверьте подключение сервера и ключ OpenRouter.';
+  if (status === 429) return 'У ассистента слишком много запросов. Подожди немного.';
+  if (status === 502) return 'Не удалось ответить. Попробуй ещё раз.';
+  if (status === 503) return 'Облачный чат временно недоступен. Попробуй позже.';
   if (status === 504 || (error instanceof DOMException && error.name === 'TimeoutError')) {
-    return 'Ассистент не успел ответить. Попробуйте отправить сообщение ещё раз.';
+    return 'Ассистент не успел ответить.';
   }
-  return 'Ассистент сейчас недоступен. Попробуйте отправить сообщение ещё раз.';
+  return 'Ассистент сейчас недоступен.';
 }
 
 export async function loginAssistantOperator(token: string): Promise<AssistantOperatorSession | null> {

@@ -41,6 +41,14 @@
   background: #1e3535;
 }
 
+.retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+
 .error {
   margin-inline: 16px;
 }

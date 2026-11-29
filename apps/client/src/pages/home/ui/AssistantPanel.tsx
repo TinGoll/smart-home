@@ -7,7 +7,7 @@ import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 import type {
-  AssistantDecision, AssistantHistoryMessage, AssistantOperatorSession, AssistantPowerProposal,
+  AssistantDecision, AssistantHistoryMessage, AssistantMessage, AssistantOperatorSession, AssistantPowerProposal,
 } from '@smart-home/shared';
 import { deviceCommandLabels, powerActionLabels } from '@/shared/ui/device-command-labels';
 import {
@@ -21,6 +21,12 @@ interface Message {
   id: number;
   role: AssistantHistoryMessage['role'];
   text: string;
+  failure?: string;
+}
+
+interface FailedTurn {
+  messageId: number;
+  request: AssistantMessage;
 }
 
 const maxMessages = 20;
@@ -34,7 +40,8 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const [messages, setMessages] = useState<Message[]>([]);
   const [history, setHistory] = useState<AssistantHistoryMessage[]>([]);
   const [draft, setDraft] = useState('');
-  const [pendingMessage, setPendingMessage] = useState<Message | null>(null);
+  const [messagePending, setMessagePending] = useState(false);
+  const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
   const [error, setError] = useState('');
   const [session, setSession] = useState<AssistantOperatorSession | null>(null);
   const [showLogin, setShowLogin] = useState(false);
@@ -46,7 +53,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [open, mobile, telegramOpen, messages, pendingMessage, error]);
+  }, [open, mobile, telegramOpen, messages, messagePending, error]);
 
   const expireTelegramSession = useCallback(() => {
     setSession(null);
@@ -59,39 +66,56 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     setShowLogin(!telegramOpen && !session);
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || pendingMessage || controlPending) return;
+    if (!text || messagePending || controlPending) return;
     const question: Message = { id: nextMessageId.current++, role: 'user', text };
-    setPendingMessage(question);
-    setError('');
+    setMessages((current) => current.concat(question).slice(-maxMessages));
     setDraft('');
+    void send(question.id, history.length ? { message: text, history } : { message: text });
+  }
+
+  function retry() {
+    if (!failedTurn || messagePending || controlPending || showLogin) return;
+    const { messageId, request } = failedTurn;
+    log.current?.focus({ preventScroll: true });
+    setMessages((current) => current.map((message) => message.id === messageId
+      ? { ...message, failure: undefined }
+      : message));
+    void send(messageId, request);
+  }
+
+  async function send(messageId: number, request: AssistantMessage) {
+    setMessagePending(true);
+    setFailedTurn(null);
+    setError('');
     try {
-      const reply = await sendAssistantMessage(history.length ? { message: text, history } : { message: text }, session?.token);
-      appendReply(reply.reply, question);
+      const reply = await sendAssistantMessage(request, session?.token);
+      appendReply(reply.reply);
       if (reply.proposal) setProposal(reply.proposal);
       if (reply.requiresOperator) {
         setSession(null);
         setProposal(null);
         setShowLogin(true);
-        setDraft((current) => current || text);
+        setDraft((current) => current || request.message);
       } else {
         appendHistory(
-          { role: 'user', content: text },
+          { role: 'user', content: request.message },
           { role: 'assistant', content: reply.reply.trim().slice(0, maxAssistantHistoryLength) },
         );
       }
     } catch (error) {
-      setError(getAssistantMessageError(error));
-      setDraft((current) => current || text);
+      const failure = getAssistantMessageError(error);
+      setMessages((current) => current.map((message) => message.id === messageId ? { ...message, failure } : message));
+      setFailedTurn({ messageId, request });
     } finally {
-      setPendingMessage(null);
+      setMessagePending(false);
     }
   }
 
   async function decide(decision: AssistantDecision) {
-    if (!session || !proposal || controlPending || pendingMessage) return;
+    if (!session || !proposal || controlPending || messagePending) return;
     setControlPending(true);
     setError('');
     try {
@@ -123,7 +147,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   }
 
   async function logout() {
-    if (!session || controlPending || pendingMessage) return;
+    if (!session || controlPending || messagePending) return;
     setControlPending(true);
     setError('');
     try {
@@ -138,9 +162,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     }
   }
 
-  function appendReply(text: string, question?: Message) {
+  function appendReply(text: string) {
     const answer: Message = { id: nextMessageId.current++, role: 'assistant', text };
-    setMessages((current) => current.concat(question ? [question, answer] : [answer]).slice(-maxMessages));
+    setMessages((current) => current.concat(answer).slice(-maxMessages));
   }
 
   function appendHistory(...entries: AssistantHistoryMessage[]) {
@@ -149,7 +173,6 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
 
   if (!open) return null;
 
-  const visibleMessages = pendingMessage ? messages.concat(pendingMessage) : messages;
   const heading = (
     <div className={styles.heading}>
       <Typography id="assistant-title" component="h2" variant="h6">Папсель</Typography>
@@ -159,13 +182,13 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             size="small"
             title={`Сессия оператора до ${new Date(session.expiresAt).toLocaleTimeString('ru-RU')}`}
             onClick={() => void logout()}
-            disabled={controlPending || Boolean(pendingMessage)}
+            disabled={controlPending || messagePending}
           >
             Выйти
           </Button>
         )}
         {(!telegramOpen || session) && (
-          <Button size="small" onClick={toggleTelegram} disabled={controlPending || Boolean(pendingMessage)}>
+          <Button size="small" onClick={toggleTelegram} disabled={controlPending || messagePending}>
             {telegramOpen ? 'К чату' : 'Telegram'}
           </Button>
         )}
@@ -178,18 +201,28 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   ) : (
     <>
       <div ref={log} role="log" aria-label="Диалог" className={styles.log} tabIndex={0}>
-        {visibleMessages.length === 0 && (
+        {messages.length === 0 && (
           <Typography color="text.secondary" variant="body2">
             Спроси «Какая температура?» или «Лампа включена?».
           </Typography>
         )}
-        {visibleMessages.map(({ id, role, text }) => (
+        {messages.map(({ id, role, text, failure }) => (
           <div key={id} data-role={role} className={styles.message}>
             <Typography color="text.secondary" variant="caption">{role === 'user' ? 'Ты' : 'Папсель'}</Typography>
             <Typography variant="body2">{text}</Typography>
+            {failure && (
+              <div className={styles.retry}>
+                <Typography role={failedTurn?.messageId === id ? 'alert' : undefined} color="error" variant="body2">
+                  {failure}
+                </Typography>
+                {failedTurn?.messageId === id && (
+                  <Button size="small" onClick={retry} disabled={controlPending || showLogin}>Повторить</Button>
+                )}
+              </div>
+            )}
           </div>
         ))}
-        {pendingMessage && <Typography role="status" color="text.secondary" variant="body2">Папсель печатает...</Typography>}
+        {messagePending && <Typography role="status" color="text.secondary" variant="body2">Папсель печатает...</Typography>}
       </div>
       {error && (
         <Typography role="alert" color="error" variant="body2" className={styles.error}>
@@ -204,10 +237,10 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
           </Typography>
           <div className={styles.actions}>
             <Button variant="contained" size="small" onClick={() => void decide('confirm')}
-              disabled={controlPending || Boolean(pendingMessage)}>
+              disabled={controlPending || messagePending}>
               Подтвердить
             </Button>
-            <Button size="small" onClick={() => void decide('cancel')} disabled={controlPending || Boolean(pendingMessage)}>
+            <Button size="small" onClick={() => void decide('cancel')} disabled={controlPending || messagePending}>
               Отменить
             </Button>
           </div>
@@ -229,7 +262,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
           />
-          <Button type="submit" variant="contained" disabled={controlPending || Boolean(pendingMessage) || !draft.trim()}>
+          <Button type="submit" variant="contained" disabled={controlPending || messagePending || !draft.trim()}>
             Отправить
           </Button>
         </form>

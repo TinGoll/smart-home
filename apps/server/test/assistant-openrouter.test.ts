@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
-import type { INestApplication } from '@nestjs/common';
+import { Logger, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { MqttClient } from 'mqtt';
 import { EventEmitter, once } from 'node:events';
@@ -245,7 +245,7 @@ it('validates conversation history before any upstream request', async () => {
   expect(await ask({ message: 'Привет', history: fullHistory })).toEqual({ reply: 'Привет!' });
 });
 
-it('rejects malformed provider output and upstream quota errors without publishing a command', async () => {
+it('rejects oversized, repeatedly invalid, and unsolicited tool output without publishing a command', async () => {
   const token = await login();
   const body = { message: 'Включи Люстру на кухне' };
   const validCommand = { kind: 'set-power', query: 'sim_lamp', value: 'ON' };
@@ -256,13 +256,67 @@ it('rejects malformed provider output and upstream quota errors without publishi
     .mockResolvedValueOnce(classification({ ...validCommand, topic: lampTopic }))
     .mockResolvedValueOnce(classification(validCommand, {
       tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'publish', arguments: '{}' } }],
-    }))
-    .mockResolvedValueOnce(Response.json({ error: { message: 'upstream quota details' } }, { status: 429 }));
+    }));
 
-  for (let i = 0; i < 4; i++) expect((await post('messages', body, token)).status).toBe(502);
-  const quota = await post('messages', body, token);
+  for (let i = 0; i < 3; i++) expect((await post('messages', body, token)).status).toBe(502);
+  expect(providerFetch).toHaveBeenCalledTimes(4);
+  expect(published).not.toHaveBeenCalled();
+});
+
+it.each([429, 200])('returns a quota error without retrying (upstream HTTP %i)', async (status) => {
+  const error = { code: 429, message: 'upstream quota details', metadata: { error_type: 'rate_limit_exceeded' } };
+  providerFetch.mockResolvedValueOnce(Response.json({ error }, { status }));
+  const quota = await post('messages', { message: 'Что почитать?' });
   expect(quota.status).toBe(429);
   expect(await quota.text()).not.toContain('upstream quota details');
+  expect(providerFetch).toHaveBeenCalledTimes(1);
+  expect(published).not.toHaveBeenCalled();
+});
+
+it('retries valid JSON with invalid intent fields and logs only diagnostic metadata', async () => {
+  using warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  const message = 'Включи Люстру на кухне';
+  const model = 'example/test-model:free';
+  const command = { kind: 'set-power', query: 'sim_lamp', value: 'ON', text: null };
+  const token = await login();
+  providerFetch.mockResolvedValueOnce(Response.json({
+    model,
+    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ ...command, text: 'upstream detail' }) } }],
+  })).mockResolvedValueOnce(classification(command));
+
+  const reply = await ask({ message }, token);
+  expect(proposalId(reply)).toEqual(expect.any(String));
+  expect(providerFetch).toHaveBeenCalledTimes(2);
+  expect(providerFetch.mock.calls[1]?.[1]?.signal).toBe(providerFetch.mock.calls[0]?.[1]?.signal);
+  expect(warn).toHaveBeenCalledWith({
+    event: 'openrouter_completion_failed', attempt: 1, reason: 'invalid_schema', model, upstreamStatus: undefined, willRetry: true,
+  });
+  const logs = JSON.stringify(warn.mock.calls);
+  for (const privateValue of [message, 'upstream detail', providerKey, token]) expect(logs).not.toContain(privateValue);
+  expect(published).not.toHaveBeenCalled();
+});
+
+it.each(['response', 'choice'])('retries a temporary provider error embedded at the %s level', async (level) => {
+  const error = { code: 502, message: 'upstream details', metadata: { error_type: 'provider_unavailable' } };
+  const content = JSON.stringify({ kind: 'set-power', query: 'sim_lamp', value: 'ON', text: null });
+  const failed = level === 'response' ? { error }
+    : { choices: [{ finish_reason: 'stop', message: { content }, error }] };
+  providerFetch.mockResolvedValueOnce(Response.json(failed))
+    .mockResolvedValueOnce(classification({ kind: 'chat', text: 'Попробуй рассказы Чехова.' }));
+  const token = await login();
+  expect(await ask({ message: 'Что почитать?' }, token)).toEqual({ reply: 'Попробуй рассказы Чехова.' });
+  expect(providerFetch).toHaveBeenCalledTimes(2);
+  expect(published).not.toHaveBeenCalled();
+});
+
+it('does not retry a model refusal', async () => {
+  providerFetch.mockResolvedValueOnce(Response.json({
+    choices: [{ finish_reason: 'content_filter', message: { refusal: 'upstream details', content: null } }],
+  }));
+  const response = await post('messages', { message: 'Что почитать?' });
+  expect(response.status).toBe(502);
+  expect(await response.text()).not.toContain('upstream details');
+  expect(providerFetch).toHaveBeenCalledTimes(1);
   expect(published).not.toHaveBeenCalled();
 });
 

@@ -242,7 +242,7 @@ it('keeps up to twenty visible messages and sends only the last ten prior messag
   expect(log.getByText('Вопрос 2?')).toBeTruthy();
 });
 
-it('restores the failed question and still lets the user control the lamp manually', async () => {
+it('keeps the failed question in the chat and still lets the user control the lamp manually', async () => {
   send.mockResolvedValueOnce(new Response(null, { status: 503 }));
   renderDashboard();
   showDevices([lamp]);
@@ -252,43 +252,51 @@ it('restores the failed question and still lets the user control the lamp manual
   fireEvent.change(input, { target: { value: 'Лампа включена?' } });
   fireEvent.click(submit);
   expect((await screen.findByRole('alert')).textContent).toContain('Облачный чат временно недоступен');
-  expect(input.value).toBe('Лампа включена?');
+  expect(input.value).toBe('');
+  expect(within(screen.getByRole('log')).getByText('Лампа включена?')).toBeTruthy();
 
   send.mockResolvedValueOnce(new Response(null, { status: 202 }));
   await act(async () => { fireEvent.click(lampSwitch()); });
   expect(send).toHaveBeenLastCalledWith('/devices/0x0200000000000001/commands', expect.objectContaining({ method: 'POST' }));
 
   send.mockResolvedValueOnce(Response.json({ reply: '«Лампа» — питание выключено.' }));
-  fireEvent.click(submit);
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
   expect(await screen.findByText('«Лампа» — питание выключено.')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(within(screen.getByRole('log')).getAllByText('Лампа включена?')).toHaveLength(1);
 });
 
 it.each([
-  ['rate limit', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 429 })), 'Подождите немного'],
-  ['invalid provider response', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 502 })), 'не удалось прочитать'],
-  ['unavailable provider', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 503 })), 'ключ OpenRouter'],
+  ['rate limit', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 429 })), 'Подожди немного'],
+  ['invalid provider response', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 502 })), 'Не удалось ответить. Попробуй ещё раз.'],
+  ['unavailable provider', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 503 })), 'Облачный чат временно недоступен'],
   ['server timeout', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 504 })), 'не успел ответить'],
   ['client timeout', () => Promise.reject(new DOMException('provider detail', 'TimeoutError')), 'не успел ответить'],
 ])('retains the preceding exchange and offers a retry after %s', async (_label, fail, notice) => {
   renderDashboard();
   fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
-  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
   await askAssistant('Какая температура?', 'Температура 22,5 °C.');
 
   send.mockImplementationOnce(fail);
   fireEvent.change(input, { target: { value: 'А на кухне?' } });
   const submit = screen.getByRole('button', { name: 'Отправить' });
   fireEvent.click(submit);
-  const alert = await screen.findByRole('alert');
+  const logElement = screen.getByRole('log');
+  const log = within(logElement);
+  const alert = await log.findByRole('alert');
   expect(alert.textContent).toContain(notice);
   expect(alert.textContent).not.toContain('provider detail');
-  expect(input.value).toBe('А на кухне?');
-  expect(within(screen.getByRole('log')).queryByText('А на кухне?')).toBeNull();
+  expect(input.value).toBe('');
+  expect(log.getByText('Какая температура?')).toBeTruthy();
+  expect(log.getAllByText('А на кухне?')).toHaveLength(1);
 
+  fireEvent.change(input, { target: { value: 'А в холле?' } });
   send.mockResolvedValueOnce(Response.json({ reply: 'На кухне 22,5 °C.' }));
-  fireEvent.click(submit);
+  fireEvent.click(log.getByRole('button', { name: 'Повторить' }));
+  expect(document.activeElement).toBe(logElement);
+  expect(log.getByRole('status').textContent).toBe('Папсель печатает...');
+  expect(log.queryByRole('button', { name: 'Повторить' })).toBeNull();
   expect(await screen.findByText('На кухне 22,5 °C.')).toBeTruthy();
   expect(send.mock.calls[2]?.[1]?.body).toBe(send.mock.calls[1]?.[1]?.body);
   expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
@@ -297,7 +305,32 @@ it.each([
       { role: 'assistant', content: 'Температура 22,5 °C.' },
     ] }),
   }));
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(log.queryByRole('alert')).toBeNull();
+  expect(log.getAllByText('А на кухне?')).toHaveLength(1);
+  expect(input.value).toBe('А в холле?');
+});
+
+it('keeps a twice-failed question visible and leaves it out of later conversation history', async () => {
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
+  const log = within(screen.getByRole('log'));
+  const unavailable = () => new Response(null, { status: 502 });
+  send.mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(unavailable());
+
+  fireEvent.change(input, { target: { value: 'А на кухне?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  fireEvent.click(await log.findByRole('button', { name: 'Повторить' }));
+  expect(await log.findByRole('alert')).toBeTruthy();
+  expect(log.getAllByText('А на кухне?')).toHaveLength(1);
+  expect(send).toHaveBeenCalledTimes(2);
+
+  await askAssistant('Какая температура?', 'Температура 22,5 °C.');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'Какая температура?' }),
+  }));
+  expect(log.getByText('А на кухне?')).toBeTruthy();
+  expect(log.queryByRole('button', { name: 'Повторить' })).toBeNull();
 });
 
 it('opens a full-screen assistant dialog at the mobile breakpoint', async () => {

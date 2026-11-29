@@ -1,5 +1,5 @@
 import {
-  BadGatewayException, GatewayTimeoutException, HttpException, HttpStatus, ServiceUnavailableException,
+  BadGatewayException, GatewayTimeoutException, HttpException, HttpStatus, Logger, ServiceUnavailableException,
 } from '@nestjs/common';
 import type { AssistantHistoryMessage } from '@smart-home/shared';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,12 +8,23 @@ import { papselPrompt } from './papsel';
 
 const endpoint = 'https://openrouter.ai/api/v1/chat/completions';
 const requestTimeoutMs = 20_000;
-const completionBudgets = [900, 1_800];
 const transientNetworkCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+const transientHttpStatuses = new Set([502, 503, 504]);
 const maxConcurrentRequests = 2;
 const maxResponseBytes = 32 * 1024;
 const maxQueryLength = 500;
 const maxChatLength = 1_500;
+
+class CompletionFailure extends Error {
+  constructor(readonly reason: string, readonly details: {
+    retryable?: boolean;
+    model?: string;
+    upstreamStatus?: number;
+    response?: HttpException;
+  } = {}) {
+    super(reason);
+  }
+}
 
 const systemPrompt = [
   papselPrompt,
@@ -50,6 +61,7 @@ const responseFormat = {
 };
 
 export class OpenRouterAssistantProvider implements AssistantProvider {
+  private readonly logger = new Logger(OpenRouterAssistantProvider.name);
   private readonly apiKey: string | undefined;
   private activeRequests = 0;
 
@@ -71,12 +83,22 @@ export class OpenRouterAssistantProvider implements AssistantProvider {
     const messages = [{ role: 'system', content: systemPrompt + profile }, ...history, { role: 'user', content: message }];
     this.activeRequests += 1;
     try {
-      for (const [attempt, maxTokens] of completionBudgets.entries()) {
-        if (attempt > 0) await delay(250, undefined, { signal }).catch(() => { throw requestFailure(signal); });
-        const completion = await requestCompletion(this.apiKey, messages, maxTokens, signal, attempt === 0);
-        if (completion) return completion;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await requestCompletion(this.apiKey, messages, attempt === 1 ? 900 : 1_800, signal);
+        } catch (error) {
+          if (!(error instanceof CompletionFailure)) throw error;
+          const { model, retryable, response, upstreamStatus } = error.details;
+          const willRetry = attempt === 1 && retryable === true && !signal.aborted;
+          this.logger.warn({
+            event: 'openrouter_completion_failed', attempt, reason: error.reason, upstreamStatus, willRetry,
+            model: model?.includes(this.apiKey) ? undefined : model,
+          });
+          if (signal.aborted) throw requestFailure(signal);
+          if (!willRetry) throw response ?? invalidResponse();
+        }
+        await delay(250, undefined, { signal }).catch(() => { throw requestFailure(signal); });
       }
-      throw invalidResponse();
     } finally {
       this.activeRequests -= 1;
     }
@@ -84,8 +106,8 @@ export class OpenRouterAssistantProvider implements AssistantProvider {
 }
 
 async function requestCompletion(
-  apiKey: string, messages: { role: string; content: string }[], maxTokens: number, signal: AbortSignal, canRetry: boolean,
-): Promise<AssistantIntent | undefined> {
+  apiKey: string, messages: { role: string; content: string }[], maxTokens: number, signal: AbortSignal,
+): Promise<AssistantIntent> {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -100,47 +122,31 @@ async function requestCompletion(
       response_format: responseFormat,
       messages,
     }),
-  }).catch((error: unknown) => {
-    const cause = error instanceof Error ? error.cause : undefined;
-    if (canRetry && !signal.aborted && isRecord(cause) && typeof cause.code === 'string' && transientNetworkCodes.has(cause.code)) {
-      return undefined;
-    }
-    throw requestFailure(signal);
-  });
+  }).catch((error: unknown) => { throw networkFailure(error, signal); });
 
-  if (!response) return undefined;
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
-    if (canRetry && [502, 503, 504].includes(response.status)) return undefined;
-    if (response.status === HttpStatus.TOO_MANY_REQUESTS) {
-      throw new HttpException('Лимит запросов OpenRouter исчерпан. Попробуйте позже.', HttpStatus.TOO_MANY_REQUESTS);
-    }
-    if (response.status === HttpStatus.UNAUTHORIZED || response.status === HttpStatus.FORBIDDEN) {
-      throw new ServiceUnavailableException('OpenRouter отклонил доступ. Проверьте OPENROUTER_API_KEY.');
-    }
-    throw requestFailure(signal, response.status);
+    throw upstreamFailure('http_error', response.status, signal);
   }
-  return parseCompletion(await readResponseBody(response, signal));
+  return parseCompletion(await readResponseBody(response, signal), signal);
 }
 
 async function readResponseBody(response: Response, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
-  if (!reader) throw invalidResponse();
+  if (!reader) throw new CompletionFailure('empty_body', { retryable: true });
 
   const buffer = new Uint8Array(maxResponseBytes);
   let length = 0;
   let complete = false;
   try {
     for (;;) {
-      const chunk = await reader.read().catch(() => {
-        throw requestFailure(signal);
-      });
-      if (signal.aborted) throw requestFailure(signal);
+      const chunk = await reader.read().catch((error: unknown) => { throw networkFailure(error, signal); });
+      if (signal.aborted) throw networkFailure(signal.reason, signal);
       if (chunk.done) {
         complete = true;
         return new TextDecoder().decode(buffer.subarray(0, length));
       }
-      if (length + chunk.value.byteLength > buffer.length) throw invalidResponse();
+      if (length + chunk.value.byteLength > buffer.length) throw new CompletionFailure('body_too_large');
       buffer.set(chunk.value, length);
       length += chunk.value.byteLength;
     }
@@ -150,25 +156,44 @@ async function readResponseBody(response: Response, signal: AbortSignal): Promis
   }
 }
 
-function parseCompletion(body: string): AssistantIntent | undefined {
+function parseCompletion(body: string, signal: AbortSignal): AssistantIntent {
   const completion = parseJson(body);
-  if (!isRecord(completion) || !Array.isArray(completion.choices) || completion.choices.length !== 1) {
-    throw invalidResponse();
+  if (!isRecord(completion)) throw new CompletionFailure('invalid_envelope', { retryable: true });
+  const model = typeof completion.model === 'string' && completion.model.length <= 128
+    && /^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.:-]*$/iu.test(completion.model) ? completion.model : undefined;
+  if (completion.error != null) throw embeddedFailure(completion.error, signal, model);
+  const choices: unknown[] = Array.isArray(completion.choices) ? completion.choices : [];
+  const [choice] = choices;
+  if (choices.length !== 1 || !isRecord(choice)) {
+    throw new CompletionFailure('invalid_envelope', { model, retryable: true });
   }
-  const [choice]: unknown[] = completion.choices;
-  if (isRecord(choice) && choice.finish_reason === 'length') return undefined;
-  if (!isRecord(choice) || choice.finish_reason !== 'stop' || !isRecord(choice.message)) throw invalidResponse();
-  const { content, function_call: functionCall, tool_calls: toolCalls } = choice.message;
-  if (choice.message.refusal != null || functionCall != null
+  if (choice.error != null) throw embeddedFailure(choice.error, signal, model);
+  if (choice.finish_reason === 'error') throw upstreamFailure('provider_error', 502, signal, model);
+  const message = isRecord(choice.message) ? choice.message : undefined;
+  if (choice.finish_reason === 'content_filter' || message?.refusal != null) {
+    throw new CompletionFailure('refused', { model });
+  }
+  const toolCalls = message?.tool_calls;
+  if (choice.finish_reason === 'tool_calls' || choice.finish_reason === 'function_call' || message?.function_call != null
       || (toolCalls != null && (!Array.isArray(toolCalls) || toolCalls.length !== 0))) {
-    throw invalidResponse();
+    throw new CompletionFailure('unexpected_tool_call', { model });
+  }
+  if (choice.finish_reason === 'length') throw new CompletionFailure('truncated_content', { model, retryable: true });
+  if (choice.finish_reason !== 'stop' || !message) {
+    throw new CompletionFailure('invalid_choice', { model, retryable: true });
   }
 
-  if (content == null) return undefined;
-  if (typeof content !== 'string') throw invalidResponse();
-  const result = parseJson(content);
-  if (result === undefined) return undefined;
-  if (!isRecord(result) || Object.keys(result).length !== 4) throw invalidResponse();
+  const { content } = message;
+  if (content == null || content === '') throw new CompletionFailure('empty_content', { model, retryable: true });
+  const result = typeof content === 'string' ? parseJson(content) : undefined;
+  if (result === undefined) throw new CompletionFailure('invalid_content', { model, retryable: true });
+  const intent = parseIntent(result);
+  if (intent) return intent;
+  throw new CompletionFailure('invalid_schema', { model, retryable: true });
+}
+
+function parseIntent(result: unknown): AssistantIntent | undefined {
+  if (!isRecord(result) || Object.keys(result).length !== 4) return undefined;
   const { kind, query, value, text } = result;
   if (kind === 'chat' && typeof text === 'string' && text.length <= maxChatLength && text.trim()
       && query === null && value === null) {
@@ -183,7 +208,48 @@ function parseCompletion(body: string): AssistantIntent | undefined {
     if (kind === 'power' && value === null && normalizedQuery) return { kind, query };
     if (kind === 'set-power' && normalizedQuery && (value === 'ON' || value === 'OFF')) return { kind, query, value };
   }
-  throw invalidResponse();
+}
+
+function embeddedFailure(error: unknown, signal: AbortSignal, model?: string): CompletionFailure {
+  if (!isRecord(error)) return new CompletionFailure('invalid_error', { model, retryable: true });
+  const type = isRecord(error.metadata) ? error.metadata.error_type : undefined;
+  const status = typeof error.code === 'number' && Number.isInteger(error.code) && error.code >= 400 && error.code <= 599
+    ? error.code : undefined;
+
+  if (type === 'refusal' || type === 'content_policy_violation') return new CompletionFailure('refused', { model });
+  if (type === 'rate_limit_exceeded' || type === 'token_limit_exceeded' || status === 429) {
+    return upstreamFailure('rate_limit', 429, signal, model);
+  }
+  if (type === 'authentication' || type === 'permission_denied') return upstreamFailure('access_denied', 403, signal, model);
+  if (type === 'timeout') return upstreamFailure('provider_timeout', 504, signal, model);
+  if (type === 'provider_overloaded') return upstreamFailure('provider_overloaded', 503, signal, model);
+  if (type === 'provider_unavailable' || type === 'server') return upstreamFailure(type, 502, signal, model);
+  if (type === 'max_tokens_exceeded') return new CompletionFailure('truncated_content', { model, retryable: true });
+  if (status === undefined) return new CompletionFailure('provider_error', { model });
+  const retryable = (type === undefined || type === 'unmapped')
+    && (status === 500 || status === 524 || transientHttpStatuses.has(status));
+  return upstreamFailure('provider_error', status, signal, model, retryable);
+}
+
+function upstreamFailure(
+  reason: string, status: number, signal: AbortSignal, model?: string, retryable = transientHttpStatuses.has(status),
+): CompletionFailure {
+  const details = { model, upstreamStatus: status };
+  if (status === HttpStatus.TOO_MANY_REQUESTS) {
+    const response = new HttpException('Лимит запросов OpenRouter исчерпан. Попробуйте позже.', HttpStatus.TOO_MANY_REQUESTS);
+    return new CompletionFailure('rate_limit', { ...details, response });
+  }
+  if (status === HttpStatus.UNAUTHORIZED || status === HttpStatus.FORBIDDEN) {
+    const response = new ServiceUnavailableException('OpenRouter отклонил доступ. Проверьте OPENROUTER_API_KEY.');
+    return new CompletionFailure('access_denied', { ...details, response });
+  }
+  return new CompletionFailure(reason, { ...details, retryable, response: requestFailure(signal, status) });
+}
+
+function networkFailure(error: unknown, signal: AbortSignal): CompletionFailure {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const retryable = isRecord(cause) && typeof cause.code === 'string' && transientNetworkCodes.has(cause.code);
+  return new CompletionFailure(signal.aborted ? 'deadline_exceeded' : 'network_error', { retryable, response: requestFailure(signal) });
 }
 
 function parseJson(value: string): unknown {
