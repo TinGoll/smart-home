@@ -42,12 +42,34 @@ export class TelegramApi {
     }, signal);
   }
 
+  async sendWaitingMessage(chatId: string, signal: AbortSignal): Promise<number> {
+    const text = 'Папсель печатает...';
+    const result = await this.request('sendMessage', {
+      chat_id: chatId, text, entities: [{ type: 'bold', offset: 0, length: text.length }],
+    }, signal, 3_000);
+    if (!isRecord(result) || typeof result.message_id !== 'number'
+        || !Number.isSafeInteger(result.message_id) || result.message_id <= 0) throw new TelegramApiError();
+    return result.message_id;
+  }
+
+  async editMessage(
+    chatId: string, messageId: number, text: string, signal: AbortSignal, buttons?: readonly TelegramButton[],
+  ): Promise<void> {
+    await this.request('editMessageText', {
+      chat_id: chatId, message_id: messageId, text, reply_markup: buttons ? { inline_keyboard: [buttons] } : undefined,
+    }, signal);
+  }
+
+  async deleteMessage(chatId: string, messageId: number, signal: AbortSignal): Promise<void> {
+    await this.request('deleteMessage', { chat_id: chatId, message_id: messageId }, signal, 3_000);
+  }
+
   async answerCallback(id: string, signal: AbortSignal): Promise<void> {
     await this.request('answerCallbackQuery', { callback_query_id: id }, signal);
   }
 
   private async request(
-    method: 'getUpdates' | 'sendMessage' | 'answerCallbackQuery',
+    method: 'getUpdates' | 'sendMessage' | 'editMessageText' | 'deleteMessage' | 'answerCallbackQuery',
     body: object,
     signal: AbortSignal,
     timeoutMs = 5_000,

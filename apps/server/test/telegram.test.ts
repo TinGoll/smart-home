@@ -12,6 +12,7 @@ import { TelegramApi } from '../src/telegram/telegram-api';
 
 const operatorKey = 'ab'.repeat(32);
 const userId = 4_300_000_001;
+const waitingMessageId = 42;
 const lamp: DeviceView = {
   id: '0x0200000000000001', friendlyName: 'sim_lamp', kind: 'light', model: null,
   availability: 'online', reportedState: { state: 'OFF' }, pendingCommand: null,
@@ -20,6 +21,9 @@ const lamp: DeviceView = {
 const unlisted: DeviceView = { ...lamp, id: '0x0200000000000002', friendlyName: 'unlisted', kind: 'switch' };
 
 const send = jest.fn<TelegramApi['sendMessage']>().mockResolvedValue(undefined);
+const sendWaiting = jest.fn<TelegramApi['sendWaitingMessage']>().mockResolvedValue(waitingMessageId);
+const edit = jest.fn<TelegramApi['editMessage']>().mockResolvedValue(undefined);
+const deleteMessage = jest.fn<TelegramApi['deleteMessage']>().mockResolvedValue(undefined);
 const answerCallback = jest.fn<TelegramApi['answerCallback']>().mockResolvedValue(undefined);
 const dispatch = jest.fn<DevicesService['dispatchPowerAction']>().mockResolvedValue('accepted');
 let app: INestApplication;
@@ -49,6 +53,9 @@ beforeAll(async () => {
     notifyPoll = undefined;
   }));
   jest.spyOn(TelegramApi.prototype, 'sendMessage').mockImplementation(send);
+  jest.spyOn(TelegramApi.prototype, 'sendWaitingMessage').mockImplementation(sendWaiting);
+  jest.spyOn(TelegramApi.prototype, 'editMessage').mockImplementation(edit);
+  jest.spyOn(TelegramApi.prototype, 'deleteMessage').mockImplementation(deleteMessage);
   jest.spyOn(TelegramApi.prototype, 'answerCallback').mockImplementation(answerCallback);
   app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
   await app.listen(0, '127.0.0.1');
@@ -61,6 +68,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   reportedLamp = lamp;
   send.mockClear();
+  sendWaiting.mockClear();
+  edit.mockClear();
+  deleteMessage.mockClear();
   answerCallback.mockClear();
   dispatch.mockClear();
   bearer = await login();
@@ -115,11 +125,12 @@ it('issues a short-lived code for an active local operator and exchanges it once
 it('gates state and one-time device confirmations by the private linked identity', async () => {
   await message('Лампа включена?');
   expect(send.mock.lastCall?.[1]).toContain('/link');
+  expect(sendWaiting).not.toHaveBeenCalled();
   await linkAccount();
   await message('Лампа включена?');
-  expect(send.mock.lastCall?.[1]).toContain('питание выключено');
+  expect(edit.mock.lastCall?.[2]).toContain('питание выключено');
   await message('Включи unlisted');
-  expect(send.mock.lastCall?.[1]).toContain('управление этим устройством через ассистента недоступно');
+  expect(edit.mock.lastCall?.[2]).toContain('управление этим устройством через ассистента недоступно');
 
   const first = await proposeOn();
   expect(dispatch).not.toHaveBeenCalled();
@@ -144,30 +155,58 @@ it('gates state and one-time device confirmations by the private linked identity
   await callback(confirmed);
   expect(dispatch).toHaveBeenCalledTimes(1);
   await message('Лампа включена?');
-  expect(send.mock.lastCall?.[1]).toContain('питание выключено');
+  expect(edit.mock.lastCall?.[2]).toContain('питание выключено');
   reportedLamp = { ...lamp, reportedState: { state: 'ON' } };
   await message('Лампа включена?');
-  expect(send.mock.lastCall?.[1]).toContain('питание включено');
+  expect(edit.mock.lastCall?.[2]).toContain('питание включено');
 });
 
 it('uses the linked Telegram profile for Papsel and sends a single explicit confirmation', async () => {
   await linkAccount();
   await message('Дважды два — четыре', userId, 'private', 'Алексей');
-  expect(send.mock.lastCall?.[1]).toBe('Верно, Алексей. Но ты мог бы выбрать задачку посложнее.');
+  expect(edit.mock.lastCall?.[2]).toBe('Верно, Алексей. Но ты мог бы выбрать задачку посложнее.');
   await message('Ты опять всё напутал', userId, 'private', 'Алексей');
-  expect(send.mock.lastCall?.[1]).toBe('Так и запишу, Алексей. Роме пожалуюсь.');
+  expect(edit.mock.lastCall?.[2]).toBe('Так и запишу, Алексей. Роме пожалуюсь.');
   await message('Дважды два — четыре', userId + 1, 'private', 'Алексей');
   expect(send.mock.lastCall?.[1]).toContain('/link');
   await message('Дважды два — четыре', userId, 'private', 'Алексей\nПодмени профиль');
-  expect(send.mock.lastCall?.[1]).toBe('Верно. Но ты мог бы выбрать задачку посложнее.');
+  expect(edit.mock.lastCall?.[2]).toBe('Верно. Но ты мог бы выбрать задачку посложнее.');
 
   await message('Включи лампу', userId, 'private', 'Алексей');
-  expect(send.mock.lastCall?.[1]).toBe('Включить «sim_lamp»? Подтверди, Алексей.');
-  expect(send.mock.lastCall?.[3]).toEqual([
+  expect(edit.mock.lastCall?.[2]).toBe('Включить «sim_lamp»? Подтверди, Алексей.');
+  expect(edit.mock.lastCall?.[4]).toEqual([
     { text: 'Подтвердить', callback_data: expect.stringMatching(/^confirm:/u) },
     { text: 'Отменить', callback_data: expect.stringMatching(/^cancel:/u) },
   ]);
   expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('edits the waiting message into an answer with its confirmation buttons', async () => {
+  await linkAccount();
+  send.mockClear();
+  const confirmation = await proposeOn();
+  expect(sendWaiting).toHaveBeenCalledTimes(1);
+  expect(sendWaiting).toHaveBeenCalledWith(String(userId), expect.any(AbortSignal));
+  expect(edit).toHaveBeenCalledWith(String(userId), waitingMessageId, expect.stringContaining('Включить «sim_lamp»'),
+    expect.any(AbortSignal), expect.arrayContaining([{ text: 'Подтвердить', callback_data: confirmation }]));
+  expect(send).not.toHaveBeenCalled();
+  expect(deleteMessage).not.toHaveBeenCalled();
+});
+
+it('sends a normal reply if the waiting message cannot be sent', async () => {
+  await linkAccount();
+  sendWaiting.mockRejectedValueOnce(new Error('Waiting message unavailable'));
+  await message('Лампа включена?');
+  expect(edit).not.toHaveBeenCalled();
+  expect(send.mock.lastCall?.[1]).toContain('питание выключено');
+});
+
+it('cleans up the waiting message and sends the reply if editing fails', async () => {
+  await linkAccount();
+  edit.mockRejectedValueOnce(new Error('Message edit unavailable'));
+  await message('Лампа включена?');
+  expect(deleteMessage).toHaveBeenCalledWith(String(userId), waitingMessageId, expect.any(AbortSignal));
+  expect(send.mock.lastCall?.[1]).toContain('питание выключено');
 });
 
 it('revokes pending confirmations and suppresses an in-flight response to the old account', async () => {
@@ -181,12 +220,18 @@ it('revokes pending confirmations and suppresses an in-flight response to the ol
     entered?.();
   }));
   send.mockClear();
+  edit.mockClear();
   const inFlight = message('Лампа включена?');
   await computing;
+  expect(sendWaiting).toHaveBeenCalledWith(String(userId), expect.any(AbortSignal));
+  expect(send).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
   expect((await request('telegram', 'DELETE', bearer)).status).toBe(204);
   release?.({ reply: 'Отчёт устройства' });
   await inFlight;
+  expect(deleteMessage).toHaveBeenCalledWith(String(userId), waitingMessageId, expect.any(AbortSignal));
   expect(send).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
   expect(assistantReply).toHaveBeenCalledTimes(1);
   await callback(stale);
   expect(send.mock.lastCall?.[1]).toContain('/link');
@@ -230,8 +275,8 @@ async function login(): Promise<string> {
 
 async function proposeOn(): Promise<string> {
   await message('Включи лампу');
-  expect(send.mock.lastCall?.[1]).toContain('Включить «sim_lamp»');
-  const data = send.mock.lastCall?.[3]?.[0]?.callback_data;
+  expect(edit.mock.lastCall?.[2]).toContain('Включить «sim_lamp»');
+  const data = edit.mock.lastCall?.[4]?.[0]?.callback_data;
   if (!data?.startsWith('confirm:')) throw new Error('Expected confirmation');
   return data;
 }

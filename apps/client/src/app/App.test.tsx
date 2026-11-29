@@ -186,10 +186,12 @@ it('sends the previous exchange after reopening and clears it when leaving the d
   expect(input.maxLength).toBe(500);
   fireEvent.change(input, { target: { value: '  Какая температура?  ' } });
   fireEvent.click(submit);
+  expect(panel.getByRole('status').textContent).toBe('Папсель печатает...');
   expect(send).toHaveBeenCalledWith('/api/assistant/messages', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ message: 'Какая температура?' }),
   }));
   expect(await panel.findByText('«Термометр» — 22,5 °C.')).toBeTruthy();
+  expect(panel.queryByRole('status')).toBeNull();
   expect(within(panel.getByRole('log')).getByText('Какая температура?')).toBeTruthy();
 
   fireEvent.click(panel.getByRole('button', { name: 'Закрыть' }));

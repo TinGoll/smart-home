@@ -189,7 +189,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             <Typography variant="body2">{text}</Typography>
           </div>
         ))}
-        {pendingMessage && <Typography role="status" color="text.secondary" variant="body2">Ожидаем ответ…</Typography>}
+        {pendingMessage && <Typography role="status" color="text.secondary" variant="body2">Папсель печатает...</Typography>}
       </div>
       {error && (
         <Typography role="alert" color="error" variant="body2" className={styles.error}>

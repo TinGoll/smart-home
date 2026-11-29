@@ -95,18 +95,32 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
     }
 
     const firstName = isRecord(message.from) ? message.from.first_name : undefined;
-    const reply = await this.assistant.reply(text, link.operator, link.history, firstName).catch(() => ({
-      reply: 'Папсель сейчас недоступен. Попробуй ещё раз или открой Smart Home.',
-      proposal: undefined,
-    }));
-    if (signal.aborted || this.links.find(identity) !== link) return;
+    const [waitingMessageId, reply] = await Promise.all([
+      this.telegram.sendWaitingMessage(chatId, signal).catch(() => undefined),
+      this.assistant.reply(text, link.operator, link.history, firstName).catch(() => ({
+        reply: 'Папсель сейчас недоступен. Попробуй ещё раз или открой Smart Home.',
+        proposal: undefined,
+      })),
+    ]);
     const { proposal } = reply;
     const answer = reply.reply;
     const buttons = proposal ? [
       { text: 'Подтвердить', callback_data: `confirm:${proposal.id}` },
       { text: 'Отменить', callback_data: `cancel:${proposal.id}` },
     ] : undefined;
-    await this.telegram.sendMessage(chatId, answer, signal, buttons);
+    const canReply = () => !signal.aborted && this.links.find(identity) === link;
+    let edited = false;
+    if (waitingMessageId !== undefined && !signal.aborted) {
+      if (canReply()) {
+        edited = await this.telegram.editMessage(chatId, waitingMessageId, answer, signal, buttons)
+          .then(() => true, () => false);
+      }
+      if (!edited && !signal.aborted) {
+        await this.telegram.deleteMessage(chatId, waitingMessageId, signal).catch(() => undefined);
+      }
+    }
+    if (!canReply()) return;
+    if (!edited) await this.telegram.sendMessage(chatId, answer, signal, buttons);
     if (this.links.find(identity) !== link) return;
     link.history = link.history.concat(
       { role: 'user', content: text },
