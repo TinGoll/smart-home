@@ -5,6 +5,7 @@ import type {
 } from '@smart-home/shared';
 import { isDeviceId } from '../devices/device';
 import { DevicesService } from '../devices/devices.service';
+import { readProfileName } from './papsel';
 
 interface PendingAction {
   id: string;
@@ -29,10 +30,12 @@ export class AssistantControlService {
   private readonly sessions = new Map<string, OperatorSession>();
   private linkedOperator: { key: symbol; session: OperatorSession } | undefined;
   private readonly operatorToken: Buffer | undefined;
+  private readonly webProfileName: string | undefined;
   private readonly allowedDevices: ReadonlySet<string>;
 
   constructor(private readonly devices: DevicesService) {
     const token = process.env.ASSISTANT_OPERATOR_TOKEN;
+    this.webProfileName = readProfileName(process.env.ASSISTANT_OPERATOR_NAME);
     const deviceList = process.env.ASSISTANT_CONTROL_DEVICE_IDS;
     const ids = deviceList?.split(',').map((id) => id.trim().toLowerCase()) ?? [];
     this.allowedDevices = new Set(ids);
@@ -86,6 +89,11 @@ export class AssistantControlService {
 
   isOperator(authorization: AssistantAuthorization): boolean {
     return this.findSession(authorization) !== undefined;
+  }
+
+  profileName(authorization: AssistantAuthorization, linkedFirstName?: unknown): string | undefined {
+    if (!this.findSession(authorization)) return;
+    return typeof authorization === 'symbol' ? readProfileName(linkedFirstName) : this.webProfileName;
   }
 
   canControl(device: DeviceView, value: SwitchState): boolean {

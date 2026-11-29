@@ -6,7 +6,7 @@ import { AssistantService } from '../assistant/assistant.service';
 import { isRecord, TelegramApi, TelegramApiError } from './telegram-api';
 import { TelegramLinkService, type TelegramIdentity } from './telegram-link.service';
 
-const linkRequired = 'Откройте «Ассистент» → «Telegram» в Smart Home и пришлите сюда команду /link с полученным кодом.';
+const linkRequired = 'Открой «Папсель» → «Telegram» в Smart Home и пришли сюда команду /link с полученным кодом.';
 const outcomeMessages: Record<AssistantActionResult['outcome'], string> = {
   accepted: 'Команда отправлена. Фактическое состояние можно проверить после отчёта устройства.',
   'already-reported': 'Последний отчёт устройства уже показывает нужное состояние.',
@@ -77,32 +77,31 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
       const linked = code ? await this.links.exchange(code, identity) : false;
       if (signal.aborted) return;
       await this.telegram.sendMessage(chatId, linked
-        ? 'Telegram привязан. Спросите «Лампа включена?» или «Какая температура?».'
-        : 'Код не подошёл. Проверьте привязку или получите новый код в Smart Home.', signal);
+        ? 'Telegram привязан. Я Папсель. Спроси про лампу или температуру.'
+        : 'Код не подошёл. Проверь привязку или получи новый код в Smart Home.', signal);
       return;
     }
 
     const link = this.links.find(identity);
     if (!link || text === '/start') {
       await this.telegram.sendMessage(chatId, link
-        ? 'Аккаунт привязан. Спросите «Лампа включена?» или «Какая температура?».'
+        ? 'Аккаунт привязан. Я Папсель. Спроси про лампу или температуру.'
         : linkRequired, signal);
       return;
     }
     if (text.length > 500) {
-      await this.telegram.sendMessage(chatId, 'Сократите сообщение до 500 символов.', signal);
+      await this.telegram.sendMessage(chatId, 'Сократи сообщение до 500 символов.', signal);
       return;
     }
 
-    const reply = await this.assistant.reply(text, link.operator, link.history).catch(() => ({
-      reply: 'Ассистент сейчас недоступен. Попробуйте ещё раз или воспользуйтесь Smart Home.',
+    const firstName = isRecord(message.from) ? message.from.first_name : undefined;
+    const reply = await this.assistant.reply(text, link.operator, link.history, firstName).catch(() => ({
+      reply: 'Папсель сейчас недоступен. Попробуй ещё раз или открой Smart Home.',
       proposal: undefined,
     }));
     if (signal.aborted || this.links.find(identity) !== link) return;
     const { proposal } = reply;
-    const answer = proposal
-      ? `${reply.reply}\n${proposal.value === 'ON' ? 'Включить' : 'Выключить'} ${proposal.device}?`
-      : reply.reply;
+    const answer = reply.reply;
     const buttons = proposal ? [
       { text: 'Подтвердить', callback_data: `confirm:${proposal.id}` },
       { text: 'Отменить', callback_data: `cancel:${proposal.id}` },
@@ -137,9 +136,9 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
       const { outcome } = await this.control.decide(link.operator, id, decision);
       answer = outcomeMessages[outcome];
     } catch (error) {
-      if (error instanceof GoneException) answer = 'Подтверждение недоступно. Отправьте команду снова.';
+      if (error instanceof GoneException) answer = 'Подтверждение недоступно. Отправь команду снова.';
       else if (error instanceof UnauthorizedException) answer = linkRequired;
-      else answer = 'Не удалось получить результат. Проверьте состояние устройства.';
+      else answer = 'Не удалось получить результат. Проверь состояние устройства.';
     }
     if (signal.aborted || this.links.find(identity) !== link) return;
     await this.telegram.sendMessage(identity.chatId, answer, signal);

@@ -61,7 +61,7 @@ export function HomePage() {
             aria-controls={assistantOpen ? 'assistant-panel' : undefined}
             onClick={() => setAssistantPanel(assistantOpen ? 'closed' : 'open')}
           >
-            Ассистент
+            Папсель
           </Button>
         </div>
 

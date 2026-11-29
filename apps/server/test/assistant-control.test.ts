@@ -29,7 +29,7 @@ let catalog: DeviceView[];
 beforeAll(async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey,
-    ASSISTANT_CONTROL_DEVICE_IDS: [lamp.id, readOnly.id].join(','),
+    ASSISTANT_CONTROL_DEVICE_IDS: [lamp.id, readOnly.id].join(','), ASSISTANT_OPERATOR_NAME: 'Алексей',
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
@@ -82,6 +82,34 @@ it('requires operator access and consumes the exact bound command once, includin
   expect(await accepted?.json()).toEqual({ outcome: 'accepted' });
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(dispatch).toHaveBeenCalledWith({ deviceId: lamp.id, value: 'OFF' });
+});
+
+it('uses the web profile only during an active session and names the exact pending action', async () => {
+  const message = 'Дважды два — четыре';
+  expect(await (await post('messages', { message })).json()).toEqual({
+    reply: 'Верно. Но ты мог бы выбрать задачку посложнее.',
+  });
+  expect((await post('messages', { message, profileName: 'Алексей' })).status).toBe(400);
+
+  const start = Date.now();
+  using clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const token = await login();
+  expect(await (await post('messages', { message }, { token })).json()).toEqual({
+    reply: 'Верно, Алексей. Но ты мог бы выбрать задачку посложнее.',
+  });
+  expect(await (await post('messages', { message: 'Ты опять всё напутал' }, { token })).json()).toEqual({
+    reply: 'Так и запишу, Алексей. Роме пожалуюсь.',
+  });
+  expect(await (await post('messages', { message: 'Выключи Люстру на кухне' }, { token })).json()).toMatchObject({
+    reply: 'Выключить «Люстра» (Кухня)? Подтверди, Алексей.',
+    proposal: { device: '«Люстра» (Кухня)', value: 'OFF' },
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  clock.mockReturnValue(start + 15 * 60_000);
+  expect(await (await post('messages', { message }, { token })).json()).toMatchObject({
+    reply: 'Верно. Но ты мог бы выбрать задачку посложнее.',
+  });
 });
 
 it('supersedes old proposals and honours cancellation and logout', async () => {

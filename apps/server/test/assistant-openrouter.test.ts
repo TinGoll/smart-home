@@ -33,6 +33,7 @@ beforeEach(async () => {
     OPENROUTER_API_KEY: providerKey,
     ASSISTANT_OPERATOR_TOKEN: operatorKey,
     ASSISTANT_CONTROL_DEVICE_IDS: lampId,
+    ASSISTANT_OPERATOR_NAME: 'Алексей',
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
@@ -131,7 +132,7 @@ it('grounds follow-up reads in the current report and handles unresolved or ambi
     message: 'А сейчас?',
     history: [{ role: 'user', content: initial }, { role: 'assistant', content: initialReply }],
   })).toEqual({ reply: '«Термометр» (Кухня) — 24,75 °C.' });
-  expect(await ask({ message: 'А она включена?' })).toEqual({ reply: expect.stringContaining('Уточните') });
+  expect(await ask({ message: 'А она включена?' })).toEqual({ reply: expect.stringContaining('Уточни') });
   expect(await ask({ message: 'Лампа включена?' })).toEqual({ reply: expect.stringContaining('несколько устройств') });
   expect(providerFetch).toHaveBeenCalledTimes(2);
   expect(published).not.toHaveBeenCalled();
@@ -199,6 +200,22 @@ it('limits model-suggested writes to authorized, allowlisted, explicitly confirm
   const request = providerFetch.mock.lastCall?.[1];
   expect(new Headers(request?.headers).get('Authorization')).toBe(`Bearer ${providerKey}`);
   expect(request?.body).not.toContain(token);
+});
+
+it('sends the Papsel persona and only an authenticated profile to OpenRouter', async () => {
+  const text = 'Верно, Алексей. Но ты мог бы выбрать задачку посложнее.';
+  const message = 'Дважды два — четыре';
+  providerFetch.mockResolvedValueOnce(classification({ kind: 'chat', text: 'Верно. И это само по себе не подвиг.' }))
+    .mockResolvedValueOnce(classification({ kind: 'chat', text }));
+  await ask({ message });
+  const token = await login();
+  expect(await ask({ message }, token)).toEqual({ reply: text });
+  const [anonymous, authenticated] = providerFetch.mock.calls;
+  expect(anonymous?.[1]?.body).toContain('Papsel (Папсель)');
+  expect(anonymous?.[1]?.body).toContain('Роме');
+  expect(anonymous?.[1]?.body).not.toContain('Алексей');
+  expect(authenticated?.[1]?.body).toContain('Алексей');
+  expect(authenticated?.[1]?.body).not.toContain(token);
 });
 
 it('validates conversation history before any upstream request', async () => {

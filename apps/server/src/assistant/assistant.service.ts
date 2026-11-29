@@ -12,13 +12,13 @@ const deviceKinds = new Map<string, DeviceView['kind']>([
   ['датчик', 'sensor'], ['датчика', 'sensor'], ['датчик температуры', 'sensor'], ['датчика температуры', 'sensor'],
 ]);
 const operatorRequired: AssistantReply = {
-  reply: 'Для управления войдите как оператор и отправьте команду ещё раз.',
+  reply: 'Войди как оператор и отправь команду ещё раз.',
   requiresOperator: true,
 };
 const clarification: AssistantReply = {
-  reply: 'Уточните, что вы хотите узнать или сделать. Для устройства укажите его название или комнату.',
+  reply: 'Уточни, что хочешь узнать или сделать. Если речь об устройстве, назови его или комнату.',
 };
-const noDevice: AssistantReply = { reply: 'Не нашлось подходящего устройства. Проверьте его название или комнату на «Обзоре».' };
+const noDevice: AssistantReply = { reply: 'Не нашлось подходящего устройства. Проверь его название или комнату на «Обзоре».' };
 
 @Injectable()
 export class AssistantService {
@@ -31,25 +31,26 @@ export class AssistantService {
 
   async reply(
     message: string, authorization?: AssistantAuthorization, history?: readonly AssistantHistoryMessage[],
+    linkedFirstName?: unknown,
   ): Promise<AssistantReply> {
     const local = readLocalStatusQuestion(normalizeAssistantText(message));
     if (local) {
-      const reply = await this.deviceReply(local);
+      const reply = await this.deviceReply(local, authorization, linkedFirstName);
       if (reply) return reply;
     }
 
-    const intent = await this.provider.interpret(message, history);
+    const intent = await this.provider.interpret(message, history, this.control.profileName(authorization, linkedFirstName));
     if (intent.kind === 'chat') return { reply: intent.text };
     if (intent.kind === 'clarification') return clarification;
     if (intent.kind === 'unsupported') {
-      return { reply: 'Я могу подсказать температуру и состояние питания. Попробуйте «Какая температура?» или «Лампа включена?».' };
+      return { reply: 'Спроси про температуру или питание. Тут у меня хотя бы есть показания.' };
     }
     if (local && intent.kind === local.kind && intent.query === local.query) return noDevice;
-    return await this.deviceReply(intent, authorization) ?? noDevice;
+    return await this.deviceReply(intent, authorization, linkedFirstName) ?? noDevice;
   }
 
   private async deviceReply(
-    intent: Extract<AssistantIntent, { query: string }>, authorization?: AssistantAuthorization,
+    intent: Extract<AssistantIntent, { query: string }>, authorization: AssistantAuthorization, linkedFirstName: unknown,
   ): Promise<AssistantReply | undefined> {
     if (intent.kind === 'set-power') {
       if (!this.control.enabled) return { reply: 'Управление через ассистента отключено.' };
@@ -76,7 +77,7 @@ export class AssistantService {
     const target = (qualifier ? qualifier[1] ?? '' : query).replace(/^у /u, '');
     const roomQuery = qualifier?.[2];
     if (command && !target && exactMatches.length === 0) {
-      return { reply: 'Укажите, какое устройство нужно переключить.' };
+      return { reply: 'Назови устройство, которое нужно переключить.' };
     }
     const contextualMatches = candidates.filter(({ device, name, room }) =>
       (!roomQuery || matchesRoom(room, roomQuery))
@@ -91,11 +92,12 @@ export class AssistantService {
       return undefined;
     }
     if (matches.length > 1) {
-      return { reply: 'Подходит несколько устройств. Уточните название устройства или добавьте комнату.' };
+      return { reply: 'Подходит несколько устройств. Уточни название или добавь комнату.' };
     }
 
     const { device, name, room } = match;
     const label = room ? `«${name}» (${room})` : `«${name}»`;
+    const profileName = this.control.profileName(authorization, linkedFirstName);
     if (intent.kind === 'set-power' && !this.control.canControl(device, intent.value)) {
       return { reply: `${label} — управление этим устройством через ассистента недоступно.` };
     }
@@ -104,15 +106,19 @@ export class AssistantService {
 
     if (intent.kind === 'set-power') {
       const proposal = this.control.propose(authorization, { deviceId: device.id, value: intent.value }, label);
-      return proposal ? { reply: 'Проверьте устройство и подтвердите действие.', proposal } : operatorRequired;
+      if (!proposal) return operatorRequired;
+      const action = proposal.value === 'ON' ? 'Включить' : 'Выключить';
+      const address = profileName ? `, ${profileName}` : '';
+      return { reply: `${action} ${proposal.device}? Подтверди${address}.`, proposal };
     }
 
+    const reported = profileName ? `${profileName}, вот последний отчёт. ${label}` : label;
     const { state, temperature } = device.reportedState;
     if (intent.kind === 'temperature' && temperature !== undefined) {
-      return { reply: `${label} — ${temperatureFormat.format(temperature)} °C.` };
+      return { reply: `${reported} — ${temperatureFormat.format(temperature)} °C.` };
     }
     if (intent.kind === 'power' && state !== undefined) {
-      return { reply: `${label} — питание ${state === 'ON' ? 'включено' : 'выключено'}.` };
+      return { reply: `${reported} — питание ${state === 'ON' ? 'включено' : 'выключено'}.` };
     }
     return { reply: `${label} — показаний пока нет.` };
   }

@@ -177,9 +177,9 @@ it('uses saved names and rooms and hides offline cards when configured', () => {
 it('sends the previous exchange after reopening and clears it when leaving the dashboard', async () => {
   send.mockResolvedValueOnce(Response.json({ reply: '«Термометр» — 22,5 °C.' }));
   renderDashboard();
-  const launcher = screen.getByRole('button', { name: 'Ассистент' });
+  const launcher = screen.getByRole('button', { name: 'Папсель' });
   fireEvent.click(launcher);
-  const panel = within(await screen.findByRole('complementary', { name: 'Ассистент' }, { timeout: 4_000 }));
+  const panel = within(await screen.findByRole('complementary', { name: 'Папсель' }, { timeout: 4_000 }));
   const submit = panel.getByRole<HTMLButtonElement>('button', { name: 'Отправить' });
   expect(submit.disabled).toBe(true);
   const input = panel.getByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
@@ -193,7 +193,7 @@ it('sends the previous exchange after reopening and clears it when leaving the d
   expect(within(panel.getByRole('log')).getByText('Какая температура?')).toBeTruthy();
 
   fireEvent.click(panel.getByRole('button', { name: 'Закрыть' }));
-  expect(screen.queryByRole('complementary', { name: 'Ассистент' })).toBeNull();
+  expect(screen.queryByRole('complementary', { name: 'Папсель' })).toBeNull();
   expect(document.activeElement).toBe(launcher);
   fireEvent.click(launcher);
   expect(screen.getByText('«Термометр» — 22,5 °C.')).toBeTruthy();
@@ -209,7 +209,7 @@ it('sends the previous exchange after reopening and clears it when leaving the d
   fireEvent.click(screen.getByRole('link', { name: 'Комнаты' }));
   await screen.findByRole('heading', { name: 'Комнаты' });
   fireEvent.click(screen.getByRole('link', { name: 'Обзор' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   expect(screen.queryByText('«Термометр» — 22,5 °C.')).toBeNull();
   await askAssistant('Какая температура?', 'Температура 22,5 °C.');
   expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
@@ -219,7 +219,7 @@ it('sends the previous exchange after reopening and clears it when leaving the d
 
 it('keeps up to twenty visible messages and sends only the last ten prior messages', async () => {
   renderDashboard();
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   await screen.findByRole('log');
   const turns = Array.from({ length: 11 }, (_, index) => ({
     question: `Вопрос ${index + 1}?`,
@@ -234,8 +234,8 @@ it('keeps up to twenty visible messages and sends only the last ten prior messag
     ]) }),
   }));
   const log = within(screen.getByRole('log'));
-  expect(log.getAllByText('Вы')).toHaveLength(10);
-  expect(log.getAllByText('Ассистент')).toHaveLength(10);
+  expect(log.getAllByText('Ты')).toHaveLength(10);
+  expect(log.getAllByText('Папсель')).toHaveLength(10);
   expect(log.queryByText('Вопрос 1?')).toBeNull();
   expect(log.getByText('Вопрос 2?')).toBeTruthy();
 });
@@ -244,7 +244,7 @@ it('restores the failed question and still lets the user control the lamp manual
   send.mockResolvedValueOnce(new Response(null, { status: 503 }));
   renderDashboard();
   showDevices([lamp]);
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
   const submit = screen.getByRole('button', { name: 'Отправить' });
   fireEvent.change(input, { target: { value: 'Лампа включена?' } });
@@ -271,7 +271,7 @@ it.each([
   ['client timeout', () => Promise.reject(new DOMException('provider detail', 'TimeoutError')), 'не успел ответить'],
 ])('retains the preceding exchange and offers a retry after %s', async (_label, fail, notice) => {
   renderDashboard();
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
   await askAssistant('Какая температура?', 'Температура 22,5 °C.');
 
@@ -303,11 +303,11 @@ it('opens a full-screen assistant dialog at the mobile breakpoint', async () => 
     media: query, matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
   })));
   renderDashboard();
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Ассистент' }, { timeout: 4_000 });
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Папсель' }, { timeout: 4_000 });
   expect(within(dialog).getByRole('textbox', { name: 'Сообщение' })).toBeTruthy();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть' }));
-  expect(screen.queryByRole('dialog', { name: 'Ассистент' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: 'Папсель' })).toBeNull();
 });
 
 it('requires login and an explicit confirmation before an assistant action is submitted', async () => {
@@ -318,10 +318,10 @@ it('requires login and an explicit confirmation before an assistant action is su
     id: '12345678-1234-4234-8234-123456789abc', device: '«Люстра» (Кухня)', value: 'ON',
     expiresAt: '2030-01-01T10:00:00.000Z',
   };
-  send.mockResolvedValueOnce(Response.json({ reply: 'Войдите как оператор.', requiresOperator: true }));
+  send.mockResolvedValueOnce(Response.json({ reply: 'Войди как оператор.', requiresOperator: true }));
   renderDashboard();
   showDevices([lamp]);
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   const initialInput = await screen.findByRole('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
   fireEvent.change(initialInput, { target: { value: 'Включи лампу' } });
   fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
@@ -338,10 +338,11 @@ it('requires login and an explicit confirmation before an assistant action is su
     method: 'POST', body: JSON.stringify({ token: operatorKey }),
   }));
 
-  send.mockResolvedValueOnce(Response.json({ reply: 'Подтвердите действие.', proposal }));
+  send.mockResolvedValueOnce(Response.json({ reply: 'Включить «Люстра» (Кухня)? Подтверди, Алексей.', proposal }));
   fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
   const card = await screen.findByRole('region', { name: 'Подтверждение команды' });
   expect(within(card).getByText('Включить «Люстра» (Кухня)')).toBeTruthy();
+  expect(within(screen.getByRole('log')).getByText('Включить «Люстра» (Кухня)? Подтверди, Алексей.')).toBeTruthy();
   expect(send).toHaveBeenCalledTimes(3);
   expect(new Headers(send.mock.calls[2]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
   expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ message: 'Включи лампу' }));
@@ -361,13 +362,13 @@ it('requires login and an explicit confirmation before an assistant action is su
   expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
     body: JSON.stringify({ message: 'А она сейчас включена?', history: [
       { role: 'user', content: 'Включи лампу' },
-      { role: 'assistant', content: 'Подтвердите действие. Включить «Люстра» (Кухня).' },
+      { role: 'assistant', content: 'Включить «Люстра» (Кухня)? Подтверди, Алексей.' },
       { role: 'assistant', content: 'Действие отменено.' },
     ] }),
   }));
 
   const nextProposal = { ...proposal, id: '22345678-1234-4234-8234-123456789abc' };
-  send.mockResolvedValueOnce(Response.json({ reply: 'Проверьте и подтвердите.', proposal: nextProposal }));
+  send.mockResolvedValueOnce(Response.json({ reply: 'Включить «Люстра» (Кухня)? Подтверди, Алексей.', proposal: nextProposal }));
   fireEvent.change(input, { target: { value: 'Включи люстру' } });
   fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
   const currentCard = await screen.findByRole('region', { name: 'Подтверждение команды' });
@@ -391,7 +392,7 @@ it('manages the Telegram link from the assistant with the current operator sessi
   const code = 'ef'.repeat(16);
   const expiresAt = '2030-01-01T10:15:00.000Z';
   renderDashboard();
-  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Telegram' }));
   expect(send).not.toHaveBeenCalled();
 

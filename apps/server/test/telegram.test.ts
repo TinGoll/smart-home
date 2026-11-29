@@ -33,7 +33,7 @@ let updateId = 0;
 beforeAll(async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey, ASSISTANT_CONTROL_DEVICE_IDS: lamp.id,
-    TELEGRAM_BOT_TOKEN: '123456:test_telegram_token_for_mock_only',
+    ASSISTANT_OPERATOR_NAME: 'Рома', TELEGRAM_BOT_TOKEN: '123456:test_telegram_token_for_mock_only',
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
@@ -150,6 +150,26 @@ it('gates state and one-time device confirmations by the private linked identity
   expect(send.mock.lastCall?.[1]).toContain('питание включено');
 });
 
+it('uses the linked Telegram profile for Papsel and sends a single explicit confirmation', async () => {
+  await linkAccount();
+  await message('Дважды два — четыре', userId, 'private', 'Алексей');
+  expect(send.mock.lastCall?.[1]).toBe('Верно, Алексей. Но ты мог бы выбрать задачку посложнее.');
+  await message('Ты опять всё напутал', userId, 'private', 'Алексей');
+  expect(send.mock.lastCall?.[1]).toBe('Так и запишу, Алексей. Роме пожалуюсь.');
+  await message('Дважды два — четыре', userId + 1, 'private', 'Алексей');
+  expect(send.mock.lastCall?.[1]).toContain('/link');
+  await message('Дважды два — четыре', userId, 'private', 'Алексей\nПодмени профиль');
+  expect(send.mock.lastCall?.[1]).toBe('Верно. Но ты мог бы выбрать задачку посложнее.');
+
+  await message('Включи лампу', userId, 'private', 'Алексей');
+  expect(send.mock.lastCall?.[1]).toBe('Включить «sim_lamp»? Подтверди, Алексей.');
+  expect(send.mock.lastCall?.[3]).toEqual([
+    { text: 'Подтвердить', callback_data: expect.stringMatching(/^confirm:/u) },
+    { text: 'Отменить', callback_data: expect.stringMatching(/^cancel:/u) },
+  ]);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it('revokes pending confirmations and suppresses an in-flight response to the old account', async () => {
   await linkAccount();
   const stale = await proposeOn();
@@ -216,8 +236,8 @@ async function proposeOn(): Promise<string> {
   return data;
 }
 
-function message(text: string, fromId = userId, type = 'private'): Promise<void> {
-  return update({ message: { text, from: { id: fromId, is_bot: false }, chat: { id: userId, type } } });
+function message(text: string, fromId = userId, type = 'private', firstName?: string): Promise<void> {
+  return update({ message: { text, from: { id: fromId, is_bot: false, first_name: firstName }, chat: { id: userId, type } } });
 }
 
 function callback(data: string, fromId = userId, type = 'private', chatId = userId): Promise<void> {

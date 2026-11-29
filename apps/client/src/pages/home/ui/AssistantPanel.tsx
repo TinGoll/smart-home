@@ -77,12 +77,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
         setShowLogin(true);
         setDraft((current) => current || text);
       } else {
-        const answer = reply.proposal
-          ? `${reply.reply.trim()} ${powerActionLabels[reply.proposal.value]} ${reply.proposal.device}.`
-          : reply.reply.trim();
         appendHistory(
           { role: 'user', content: text },
-          { role: 'assistant', content: answer.slice(0, maxAssistantHistoryLength) },
+          { role: 'assistant', content: reply.reply.trim().slice(0, maxAssistantHistoryLength) },
         );
       }
     } catch (error) {
@@ -103,9 +100,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       if (outcome === 'session-expired') {
         setSession(null);
         setShowLogin(true);
-        appendReply('Сессия оператора истекла. Войдите и отправьте команду снова.');
+        appendReply('Сессия оператора истекла. Войди и отправь команду снова.');
       } else if (outcome === 'confirmation-unavailable') {
-        appendReply('Подтверждение недоступно. Отправьте команду снова.');
+        appendReply('Подтверждение недоступно. Отправь команду снова.');
       } else {
         const answer = outcome === 'cancelled' ? 'Действие отменено.'
           : outcome === 'accepted' ? 'Команда отправлена. Состояние обновится после отчёта устройства.'
@@ -155,7 +152,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const visibleMessages = pendingMessage ? messages.concat(pendingMessage) : messages;
   const heading = (
     <div className={styles.heading}>
-      <Typography id="assistant-title" component="h2" variant="h6">Ассистент</Typography>
+      <Typography id="assistant-title" component="h2" variant="h6">Папсель</Typography>
       <div className={styles.actions}>
         {session && !telegramOpen && (
           <Button
@@ -183,12 +180,12 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       <div ref={log} role="log" aria-label="Диалог" className={styles.log} tabIndex={0}>
         {visibleMessages.length === 0 && (
           <Typography color="text.secondary" variant="body2">
-            Спросите «Какая температура?» или «Лампа включена?».
+            Спроси «Какая температура?» или «Лампа включена?».
           </Typography>
         )}
         {visibleMessages.map(({ id, role, text }) => (
           <div key={id} data-role={role} className={styles.message}>
-            <Typography color="text.secondary" variant="caption">{role === 'user' ? 'Вы' : 'Ассистент'}</Typography>
+            <Typography color="text.secondary" variant="caption">{role === 'user' ? 'Ты' : 'Папсель'}</Typography>
             <Typography variant="body2">{text}</Typography>
           </div>
         ))}
@@ -203,7 +200,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
         <section aria-label="Подтверждение команды" className={styles.controls}>
           <Typography variant="body2" fontWeight={650}>{powerActionLabels[proposal.value]} {proposal.device}</Typography>
           <Typography variant="caption" color="text.secondary">
-            Подтвердите до {new Date(proposal.expiresAt).toLocaleTimeString('ru-RU')}.
+            Действует до {new Date(proposal.expiresAt).toLocaleTimeString('ru-RU')}.
           </Typography>
           <div className={styles.actions}>
             <Button variant="contained" size="small" onClick={() => void decide('confirm')}

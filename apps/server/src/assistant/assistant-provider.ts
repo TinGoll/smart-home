@@ -12,7 +12,9 @@ export type AssistantIntent =
   | { kind: 'unsupported' };
 
 export interface AssistantProvider {
-  interpret(message: string, history?: readonly AssistantHistoryMessage[]): AssistantIntent | Promise<AssistantIntent>;
+  interpret(
+    message: string, history?: readonly AssistantHistoryMessage[], profileName?: string,
+  ): AssistantIntent | Promise<AssistantIntent>;
 }
 
 export function normalizeAssistantText(value: string): string {
