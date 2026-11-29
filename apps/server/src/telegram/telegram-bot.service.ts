@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { GoneException, Injectable, Logger, UnauthorizedException, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
-import type { AssistantActionResult } from '@smart-home/shared';
+import type { AssistantActionResult, AssistantHistoryMessage } from '@smart-home/shared';
 import { AssistantControlService } from '../assistant/assistant-control.service';
 import { AssistantService } from '../assistant/assistant.service';
 import { isRecord, TelegramApi, TelegramApiError } from './telegram-api';
@@ -8,13 +8,17 @@ import { TelegramLinkService, type TelegramIdentity } from './telegram-link.serv
 
 const linkRequired = 'Открой «Папсель» → «Telegram» в Smart Home и пришли сюда команду /link с полученным кодом.';
 const outcomeMessages: Record<AssistantActionResult['outcome'], string> = {
-  accepted: 'Команда отправлена. Фактическое состояние можно проверить после отчёта устройства.',
+  accepted: 'Команда отправлена. Жду отчёт устройства.',
   'already-reported': 'Последний отчёт устройства уже показывает нужное состояние.',
   unavailable: 'Устройство или связь недоступны.',
   busy: 'Уже выполняется другая команда.',
   'invalid-device': 'Устройство отсутствует или действие недоступно.',
   failed: 'Команду отправить не удалось.',
   cancelled: 'Действие отменено.',
+};
+const reportMessages = {
+  ON: 'Устройство подтвердило включение.',
+  OFF: 'Устройство подтвердило выключение.',
 };
 
 @Injectable()
@@ -145,20 +149,52 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
       await this.telegram.sendMessage(identity.chatId, linkRequired, signal);
       return;
     }
-    let answer: string;
+    const canReply = () => !signal.aborted && this.links.find(identity) === link;
+    let result;
     try {
-      const { outcome } = await this.control.decide(link.operator, id, decision);
-      answer = outcomeMessages[outcome];
+      result = await this.control.decideWithReport(link.operator, id, decision);
     } catch (error) {
+      if (!canReply()) return;
+      let answer: string;
       if (error instanceof GoneException) answer = 'Подтверждение недоступно. Отправь команду снова.';
       else if (error instanceof UnauthorizedException) answer = linkRequired;
       else answer = 'Не удалось получить результат. Проверь состояние устройства.';
+      await this.telegram.sendMessage(identity.chatId, answer, signal);
+      if (canReply()) link.history = link.history.concat({ role: 'assistant', content: answer }).slice(-10);
+      return;
     }
-    if (signal.aborted || this.links.find(identity) !== link) return;
-    await this.telegram.sendMessage(identity.chatId, answer, signal);
-    if (this.links.find(identity) === link) {
-      link.history = link.history.concat({ role: 'assistant', content: answer }).slice(-10);
+    if (!canReply()) return;
+
+    const messageId = positiveInteger(callback.message.message_id) ? callback.message.message_id : undefined;
+    const show = (text: string) => this.updateConfirmation(identity.chatId, messageId, text, signal, canReply);
+    const logUpdateError = () => { this.logger.warn('Telegram confirmation update failed'); };
+    const answer = `${result.device} — ${outcomeMessages[result.outcome]}`;
+    await show(answer).catch(logUpdateError);
+    if (!canReply()) return;
+    const entry: AssistantHistoryMessage = { role: 'assistant', content: answer };
+    link.history = link.history.concat(entry).slice(-10);
+
+    if (result.outcome === 'accepted') {
+      void result.report.then(async (state) => {
+        const status = state === undefined ? 'Устройство не подтвердило переключение.' : reportMessages[state];
+        const text = `${result.device} — ${status}`;
+        await show(text);
+        if (canReply()) {
+          link.history = link.history.map((item) => item === entry ? { ...entry, content: text } : item);
+        }
+      }).catch(logUpdateError);
     }
+  }
+
+  private async updateConfirmation(
+    chatId: string, messageId: number | undefined, text: string, signal: AbortSignal, canReply: () => boolean,
+  ): Promise<void> {
+    if (!canReply()) return;
+    if (messageId !== undefined) {
+      const edited = await this.telegram.editMessage(chatId, messageId, text, signal).then(() => true, () => false);
+      if (edited) return;
+    }
+    if (canReply()) await this.telegram.sendMessage(chatId, text, signal);
   }
 }
 

@@ -56,7 +56,7 @@ export class TelegramApi {
     chatId: string, messageId: number, text: string, signal: AbortSignal, buttons?: readonly TelegramButton[],
   ): Promise<void> {
     await this.request('editMessageText', {
-      chat_id: chatId, message_id: messageId, text, reply_markup: buttons ? { inline_keyboard: [buttons] } : undefined,
+      chat_id: chatId, message_id: messageId, text, reply_markup: { inline_keyboard: buttons ? [buttons] : [] },
     }, signal);
   }
 

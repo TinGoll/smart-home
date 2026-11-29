@@ -13,7 +13,15 @@ import type {
 interface PendingCommand extends SetDeviceCommand {
   deadline: number;
   publication: Promise<void>;
+  report: Promise<SwitchState | undefined>;
+  finishReport: (state?: SwitchState) => void;
 }
+
+type CommandDispatch = { status: 'accepted'; report: Promise<SwitchState | undefined> } | { status: 'already-reported' };
+
+export type PowerActionDispatch =
+  | { outcome: 'accepted'; report: Promise<SwitchState | undefined> }
+  | { outcome: Exclude<DeviceCommandOutcome, 'accepted'> };
 
 interface DeviceEntry {
   definition: DeviceDefinition;
@@ -92,36 +100,48 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     this.requireWritableDevice(deviceId, value);
   }
 
-  async dispatchPowerAction({ deviceId, value }: DevicePowerAction): Promise<DeviceCommandOutcome> {
+  async dispatchPowerAction(action: DevicePowerAction): Promise<DeviceCommandOutcome> {
+    return (await this.dispatchPowerActionWithReport(action)).outcome;
+  }
+
+  async dispatchPowerActionWithReport({ deviceId, value }: DevicePowerAction): Promise<PowerActionDispatch> {
     try {
-      const receipt = await this.command(deviceId, { property: 'state', value });
-      return receipt.status;
+      const command = await this.sendCommand(deviceId, { property: 'state', value });
+      return command.status === 'accepted' ? { outcome: 'accepted', report: command.report } : { outcome: command.status };
     } catch (error) {
-      if (error instanceof ServiceUnavailableException) return 'unavailable';
-      if (error instanceof ConflictException) return 'busy';
-      if (error instanceof BadRequestException || error instanceof NotFoundException) return 'invalid-device';
-      return 'failed';
+      if (error instanceof ServiceUnavailableException) return { outcome: 'unavailable' };
+      if (error instanceof ConflictException) return { outcome: 'busy' };
+      if (error instanceof BadRequestException || error instanceof NotFoundException) return { outcome: 'invalid-device' };
+      return { outcome: 'failed' };
     }
   }
 
   async command(id: string, command: SetDeviceCommand): Promise<CommandReceipt> {
+    const { status } = await this.sendCommand(id, command);
+    return { deviceId: id, ...command, status };
+  }
+
+  private async sendCommand(id: string, command: SetDeviceCommand): Promise<CommandDispatch> {
     this.expireIfDue();
     const device = this.requireWritableDevice(id, command.value);
     const availability = this.availability(device);
     if (availability !== 'online') throw new ServiceUnavailableException(`Device availability is ${availability}`);
 
-    const receipt: CommandReceipt = { deviceId: id, ...command, status: 'accepted' };
     let pending = device.pending;
     if (pending && pending.value !== command.value) {
       throw new ConflictException('A different command is pending for this device');
     }
     if (!pending) {
-      if (device.reportedState.state === command.value) return { ...receipt, status: 'already-reported' };
+      if (device.reportedState.state === command.value) return { status: 'already-reported' };
       const { friendlyName } = device.definition;
+      let finishReport: (state?: SwitchState) => void;
+      const report = new Promise<SwitchState | undefined>((resolve) => { finishReport = resolve; });
       pending = {
         ...command,
         deadline: Date.now() + commandTimeoutMs,
         publication: Promise.resolve().then(() => this.zigbee.setState(friendlyName, command.value)),
+        report,
+        finishReport: (state) => finishReport(state),
       };
       device.pending = pending;
       this.scheduleExpiry(pending.deadline);
@@ -133,12 +153,18 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     } catch {
       const current = this.devices.get(id);
       if (current?.pending === pending) {
-        current.pending = undefined;
+        this.finishCommand(current);
         this.publishViews([current]);
       }
       throw new ServiceUnavailableException('Device command could not be published');
     }
-    return receipt;
+    return { status: 'accepted', report: pending.report };
+  }
+
+  private finishCommand(device: DeviceEntry, state?: SwitchState): void {
+    const pending = device.pending;
+    device.pending = undefined;
+    pending?.finishReport(state);
   }
 
   private find(id: string): DeviceEntry {
@@ -205,7 +231,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     for (const device of this.devices.values()) {
       if (!device.pending) continue;
       if (device.pending.deadline <= now) {
-        device.pending = undefined;
+        this.finishCommand(device);
         expired.push(device);
       } else {
         nextDeadline = Math.min(nextDeadline, device.pending.deadline);
@@ -232,7 +258,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         this.updateReport(device, event.report, event.retained);
       } else {
         device.availability = event.availability;
-        if (event.availability === 'offline') device.pending = undefined;
+        if (event.availability === 'offline') this.finishCommand(device);
       }
       this.publishViews([device]);
       if (event.type === 'report' && !event.retained && event.report.temperature !== undefined
@@ -260,7 +286,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     for (const device of this.devices.values()) {
       device.availability = 'unknown';
       device.reportedState = {};
-      device.pending = undefined;
+      this.finishCommand(device);
     }
     this.publishViews(this.devices.values());
   }
@@ -271,7 +297,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     if (availability === 'offline') {
       for (const device of this.devices.values()) {
         device.availability = 'unknown';
-        device.pending = undefined;
+        this.finishCommand(device);
       }
       for (const reports of this.earlyReports.values()) reports.availability = undefined;
     }
@@ -295,6 +321,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       byName.set(definition.friendlyName, device);
     }
     const removedIds = [...this.devices.keys()].filter((id) => !byId.has(id));
+    for (const [id, device] of this.devices) {
+      if (device.pending && byId.get(id)?.pending !== device.pending) this.finishCommand(device);
+    }
     this.devices = byId;
     this.devicesByName = byName;
     this.hasCatalog = true;
@@ -310,7 +339,8 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     }
     device.reportedState = { ...device.reportedState, ...supported };
     if (supported.state !== undefined && device.pending?.value === supported.state) {
-      device.pending = undefined;
+      const arrivedInTime = Date.now() < device.pending.deadline;
+      this.finishCommand(device, arrivedInTime ? supported.state : undefined);
     }
   }
 

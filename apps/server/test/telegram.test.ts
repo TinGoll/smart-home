@@ -1,8 +1,9 @@
 import 'reflect-metadata';
+import { setImmediate } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, expect, it, jest } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import type { AssistantReply, DeviceView } from '@smart-home/shared';
+import type { AssistantReply } from '@smart-home/shared';
 import { MqttClient } from 'mqtt';
 import { AppModule } from '../src/app.module';
 import { AssistantService } from '../src/assistant/assistant.service';
@@ -13,35 +14,34 @@ import { TelegramApi } from '../src/telegram/telegram-api';
 const operatorKey = 'ab'.repeat(32);
 const userId = 4_300_000_001;
 const waitingMessageId = 42;
-const lamp: DeviceView = {
-  id: '0x0200000000000001', friendlyName: 'sim_lamp', kind: 'light', model: null,
-  availability: 'online', reportedState: { state: 'OFF' }, pendingCommand: null,
-  capabilities: [{ property: 'state', type: 'binary', reported: true, writable: true, values: ['ON', 'OFF'] }],
-};
-const unlisted: DeviceView = { ...lamp, id: '0x0200000000000002', friendlyName: 'unlisted', kind: 'switch' };
+const lampId = '0x0200000000000001';
+const lampTopic = 'zigbee2mqtt/sim_lamp';
+const editTelegramMessage = TelegramApi.prototype.editMessage;
 
 const send = jest.fn<TelegramApi['sendMessage']>().mockResolvedValue(undefined);
 const sendWaiting = jest.fn<TelegramApi['sendWaitingMessage']>().mockResolvedValue(waitingMessageId);
 const edit = jest.fn<TelegramApi['editMessage']>().mockResolvedValue(undefined);
 const deleteMessage = jest.fn<TelegramApi['deleteMessage']>().mockResolvedValue(undefined);
 const answerCallback = jest.fn<TelegramApi['answerCallback']>().mockResolvedValue(undefined);
-const dispatch = jest.fn<DevicesService['dispatchPowerAction']>().mockResolvedValue('accepted');
+const published = jest.fn<MqttClient['publishAsync']>();
 let app: INestApplication;
+let broker: MqttClient;
 let baseUrl: string;
 let bearer: string;
-let reportedLamp: DeviceView;
 let deliverPoll: ((updates: unknown[]) => void) | undefined;
 let notifyPoll: (() => void) | undefined;
 let updateId = 0;
 
 beforeAll(async () => {
   jest.replaceProperty(process, 'env', {
-    ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey, ASSISTANT_CONTROL_DEVICE_IDS: lamp.id,
+    ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey, ASSISTANT_CONTROL_DEVICE_IDS: lampId,
     ASSISTANT_OPERATOR_NAME: 'Рома', TELEGRAM_BOT_TOKEN: '123456:test_telegram_token_for_mock_only',
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
   jest.spyOn(MqttClient.prototype, 'endAsync').mockResolvedValue(undefined);
+  jest.spyOn(MqttClient.prototype, 'subscribeAsync').mockResolvedValue([]);
+  jest.spyOn(MqttClient.prototype, 'publishAsync').mockImplementation(published);
   jest.spyOn(TelegramApi.prototype, 'getUpdates').mockImplementation((_offset, signal) => new Promise((resolve) => {
     const stop = () => resolve([]);
     signal.addEventListener('abort', stop, { once: true });
@@ -60,19 +60,28 @@ beforeAll(async () => {
   app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
   await app.listen(0, '127.0.0.1');
   baseUrl = await app.getUrl() + '/api/assistant/';
-  const devices = app.get(DevicesService);
-  jest.spyOn(devices, 'snapshot').mockImplementation(() => ({ revision: 1, devices: [reportedLamp, unlisted] }));
-  jest.spyOn(devices, 'dispatchPowerAction').mockImplementation(dispatch);
+  broker = app.get(MqttClient);
+  broker.options.reconnectPeriod = 0;
 });
 
 beforeEach(async () => {
-  reportedLamp = lamp;
+  broker.connected = false;
+  broker.emit('close');
+  broker.connected = true;
+  broker.emit('connect', { cmd: 'connack', sessionPresent: false, returnCode: 0 });
+  report('zigbee2mqtt/bridge/devices', [
+    powerDevice(lampId, 'sim_lamp', 'light'),
+    powerDevice('0x0200000000000002', 'unlisted', 'switch'),
+  ]);
+  report('zigbee2mqtt/bridge/state', { state: 'online' });
+  report(lampTopic, { state: 'OFF' });
+  report(`${lampTopic}/availability`, { state: 'online' });
   send.mockClear();
   sendWaiting.mockClear();
   edit.mockClear();
   deleteMessage.mockClear();
   answerCallback.mockClear();
-  dispatch.mockClear();
+  published.mockReset().mockResolvedValue(undefined);
   bearer = await login();
   expect((await request('telegram', 'DELETE', bearer)).status).toBe(204);
 });
@@ -133,32 +142,110 @@ it('gates state and one-time device confirmations by the private linked identity
   expect(edit.mock.lastCall?.[2]).toContain('управление этим устройством через ассистента недоступно');
 
   const first = await proposeOn();
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
   expect((await request('confirmations/' + first.slice('confirm:'.length), 'POST', bearer, { decision: 'confirm' })).status).toBe(410);
   await callback(first, userId + 1);
   expect(send.mock.lastCall?.[1]).toContain('/link');
   await callback(first, userId, 'group');
   await callback(first, userId, 'private', userId + 1);
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
 
   await callback(first.replace(/^confirm:/u, 'cancel:'));
-  expect(send.mock.lastCall?.[1]).toContain('Действие отменено');
+  expect(edit.mock.lastCall).toEqual([String(userId), waitingMessageId,
+    expect.stringContaining('Действие отменено'), expect.any(AbortSignal)]);
   await callback(first);
   expect(send.mock.lastCall?.[1]).toContain('Подтверждение недоступно');
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
 
   const confirmed = await proposeOn();
   await callback(confirmed);
-  expect(dispatch).toHaveBeenCalledTimes(1);
-  expect(dispatch).toHaveBeenCalledWith({ deviceId: lamp.id, value: 'ON' });
-  expect(send.mock.lastCall?.[1]).toContain('после отчёта устройства');
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledWith(`${lampTopic}/set`, '{"state":"ON"}', { qos: 0, retain: false });
+  expect(edit.mock.lastCall).toEqual([String(userId), waitingMessageId,
+    expect.stringContaining('Жду отчёт устройства'), expect.any(AbortSignal)]);
   await callback(confirmed);
-  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledTimes(1);
+  sendWaiting.mockResolvedValueOnce(waitingMessageId + 1);
   await message('Лампа включена?');
   expect(edit.mock.lastCall?.[2]).toContain('питание выключено');
-  reportedLamp = { ...lamp, reportedState: { state: 'ON' } };
+  report(lampTopic, { state: 'ON' }, true);
+  report(lampTopic, { state: 'OFF' });
+  await setImmediate();
+  expect(edit.mock.calls.some(([, , text]) => text.includes('подтвердило включение'))).toBe(false);
+  report(lampTopic, { state: 'ON' });
+  await setImmediate();
+  expect(edit.mock.lastCall).toEqual([String(userId), waitingMessageId,
+    expect.stringContaining('Устройство подтвердило включение'), expect.any(AbortSignal)]);
   await message('Лампа включена?');
   expect(edit.mock.lastCall?.[2]).toContain('питание включено');
+});
+
+it('keeps an immediate report that arrives before MQTT publication returns', async () => {
+  await linkAccount();
+  report(lampTopic, { state: 'ON' });
+  await message('Выключи лампу');
+  const confirmation = edit.mock.lastCall?.[4]?.[0]?.callback_data;
+  if (!confirmation) throw new Error('Expected confirmation');
+  published.mockImplementationOnce(async () => {
+    report(lampTopic, { state: 'OFF' });
+    return undefined;
+  });
+
+  await callback(confirmation);
+  await setImmediate();
+  expect(edit.mock.lastCall).toEqual([String(userId), waitingMessageId,
+    expect.stringContaining('Устройство подтвердило выключение'), expect.any(AbortSignal)]);
+});
+
+it('updates the same confirmation when the device report times out', async () => {
+  await linkAccount();
+  const confirmation = await proposeOn();
+  jest.useFakeTimers();
+  try {
+    await callback(confirmation);
+    await jest.advanceTimersByTimeAsync(9_999);
+    expect(edit.mock.lastCall?.[2]).toContain('Жду отчёт устройства');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(edit.mock.lastCall).toEqual([String(userId), waitingMessageId,
+      expect.stringContaining('Устройство не подтвердило переключение'), expect.any(AbortSignal)]);
+    report(lampTopic, { state: 'ON' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(edit.mock.lastCall?.[2]).toContain('Устройство не подтвердило переключение');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('falls back to a message if the confirmation card cannot be edited', async () => {
+  await linkAccount();
+  const confirmation = await proposeOn();
+  edit.mockRejectedValueOnce(new Error('Message edit unavailable'));
+  await callback(confirmation.replace(/^confirm:/u, 'cancel:'));
+  expect(send.mock.lastCall?.[1]).toContain('Действие отменено');
+  expect(published).not.toHaveBeenCalled();
+});
+
+it('sends an empty inline keyboard when replacing the confirmation card', async () => {
+  using telegramFetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ok: true, result: true }));
+  await editTelegramMessage.call(app.get(TelegramApi), String(userId), waitingMessageId, 'Действие отменено.', new AbortController().signal);
+  const [url, options] = telegramFetch.mock.lastCall ?? [];
+  expect(new URL(String(url)).pathname.endsWith('/editMessageText')).toBe(true);
+  expect(options?.body).toBe(JSON.stringify({
+    chat_id: String(userId), message_id: waitingMessageId, text: 'Действие отменено.', reply_markup: { inline_keyboard: [] },
+  }));
+});
+
+it('does not send the device report to an account whose link was revoked', async () => {
+  await linkAccount();
+  await callback(await proposeOn());
+  expect(app.get(DevicesService).get(lampId).pendingCommand?.value).toBe('ON');
+  expect((await request('telegram', 'DELETE', bearer)).status).toBe(204);
+  edit.mockClear();
+  send.mockClear();
+  report(lampTopic, { state: 'ON' });
+  await setImmediate();
+  expect(edit).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('uses the linked Telegram profile for Papsel and sends a single explicit confirmation', async () => {
@@ -178,7 +265,7 @@ it('uses the linked Telegram profile for Papsel and sends a single explicit conf
     { text: 'Подтвердить', callback_data: expect.stringMatching(/^confirm:/u) },
     { text: 'Отменить', callback_data: expect.stringMatching(/^cancel:/u) },
   ]);
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
 });
 
 it('edits the waiting message into an answer with its confirmation buttons', async () => {
@@ -238,7 +325,7 @@ it('revokes pending confirmations and suppresses an in-flight response to the ol
   await linkAccount();
   await callback(stale);
   expect(send.mock.lastCall?.[1]).toContain('Подтверждение недоступно');
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(published).not.toHaveBeenCalled();
 });
 
 async function currentStatus(): Promise<unknown> {
@@ -287,8 +374,23 @@ function message(text: string, fromId = userId, type = 'private', firstName?: st
 
 function callback(data: string, fromId = userId, type = 'private', chatId = userId): Promise<void> {
   return update({
-    callback_query: { data, id: String(updateId + 1), from: { id: fromId, is_bot: false }, message: { chat: { id: chatId, type } } },
+    callback_query: {
+      data, id: String(updateId + 1), from: { id: fromId, is_bot: false },
+      message: { message_id: waitingMessageId, chat: { id: chatId, type } },
+    },
   });
+}
+
+function powerDevice(id: string, friendlyName: string, type: 'light' | 'switch'): object {
+  return {
+    ieee_address: id, friendly_name: friendlyName, type: 'Router', supported: true,
+    definition: { exposes: [{ type, features: [{ type: 'binary', property: 'state', access: 7, value_on: 'ON', value_off: 'OFF' }] }] },
+  };
+}
+
+function report(topic: string, value: unknown, retain = false): void {
+  const payload = Buffer.from(JSON.stringify(value));
+  broker.emit('message', topic, payload, { cmd: 'publish', topic, payload, qos: 0, dup: false, retain });
 }
 
 function update(payload: object): Promise<void> {

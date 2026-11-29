@@ -114,10 +114,10 @@ async function requestCompletion(
     redirect: 'error',
     signal,
     body: JSON.stringify({
-      model: 'openrouter/free',
+      model: 'openai/gpt-6-luna',
       stream: false,
       max_tokens: maxTokens,
-      reasoning: { effort: 'minimal', exclude: true },
+      reasoning: { effort: 'none' },
       provider: { require_parameters: true },
       response_format: responseFormat,
       messages,

@@ -24,7 +24,7 @@ const readOnly: DeviceView = {
   capabilities: [{ property: 'state', type: 'binary', reported: true, writable: false, values: ['ON', 'OFF'] }],
 };
 
-const dispatch = jest.fn<DevicesService['dispatchPowerAction']>();
+const dispatch = jest.fn<DevicesService['dispatchPowerActionWithReport']>();
 let app: INestApplication;
 let origin: string;
 let catalog: DeviceView[];
@@ -46,12 +46,12 @@ beforeAll(async () => {
   await settings.saveDevicePreferences(lamp.id, { roomId: kitchen.id, displayName: 'Люстра' });
   const devices = app.get(DevicesService);
   jest.spyOn(devices, 'snapshot').mockImplementation(() => ({ revision: 1, devices: catalog }));
-  jest.spyOn(devices, 'dispatchPowerAction').mockImplementation(dispatch);
+  jest.spyOn(devices, 'dispatchPowerActionWithReport').mockImplementation(dispatch);
 });
 
 beforeEach(() => {
   catalog = [lamp, unlisted, readOnly];
-  dispatch.mockReset().mockResolvedValue('accepted');
+  dispatch.mockReset().mockResolvedValue({ outcome: 'accepted', report: Promise.resolve(undefined) });
 });
 
 afterAll(async () => {

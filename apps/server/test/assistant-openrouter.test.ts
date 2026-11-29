@@ -95,8 +95,9 @@ it('answers conversational follow-ups and sends each history entry with its own 
   expect(options?.redirect).toBe('error');
   if (typeof options?.body !== 'string') throw new Error('Expected JSON request body');
   expect(JSON.parse(options.body)).toMatchObject({
-    model: 'openrouter/free',
+    model: 'openai/gpt-6-luna',
     stream: false,
+    reasoning: { effort: 'none' },
     provider: { require_parameters: true },
     response_format: { type: 'json_schema', json_schema: { strict: true } },
     messages: [

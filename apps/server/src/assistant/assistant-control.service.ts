@@ -4,12 +4,13 @@ import type {
   AssistantActionResult, AssistantDecision, AssistantOperatorSession, AssistantPowerProposal, DevicePowerAction, DeviceView, SwitchState,
 } from '@smart-home/shared';
 import { isDeviceId } from '../devices/device';
-import { DevicesService } from '../devices/devices.service';
+import { DevicesService, type PowerActionDispatch } from '../devices/devices.service';
 import { readProfileName } from './papsel';
 
 interface PendingAction {
   id: string;
   action: DevicePowerAction;
+  device: string;
   expiresAt: number;
 }
 
@@ -24,6 +25,7 @@ const maxSessions = 16;
 const maxAllowedDevices = 256;
 
 export type AssistantAuthorization = string | symbol | undefined;
+type AssistantDecisionResult = { device: string } & (PowerActionDispatch | { outcome: 'cancelled' });
 
 @Injectable()
 export class AssistantControlService {
@@ -112,11 +114,18 @@ export class AssistantControlService {
 
     const id = randomUUID();
     const expiresAt = Math.min(Date.now() + confirmationLifetimeMs, session.expiresAt);
-    session.pending = { id, action, expiresAt };
+    session.pending = { id, action, device: label, expiresAt };
     return { id, device: label, value: action.value, expiresAt: new Date(expiresAt).toISOString() };
   }
 
   async decide(authorization: AssistantAuthorization, id: string, decision: AssistantDecision): Promise<AssistantActionResult> {
+    const { outcome } = await this.decideWithReport(authorization, id, decision);
+    return { outcome };
+  }
+
+  async decideWithReport(
+    authorization: AssistantAuthorization, id: string, decision: AssistantDecision,
+  ): Promise<AssistantDecisionResult> {
     const session = this.findSession(authorization);
     if (!session) throw new UnauthorizedException('Operator session required');
 
@@ -124,12 +133,12 @@ export class AssistantControlService {
     if (!pending || pending.id !== id) throw new GoneException('Confirmation unavailable');
     session.pending = undefined;
     if (pending.expiresAt <= Date.now()) throw new GoneException('Confirmation unavailable');
-    if (decision === 'cancel') return { outcome: 'cancelled' };
+    if (decision === 'cancel') return { device: pending.device, outcome: 'cancelled' };
 
     const { action } = pending;
     const device = this.devices.snapshot().devices.find(({ id: deviceId }) => deviceId === action.deviceId);
-    if (!device || !this.canControl(device, action.value)) return { outcome: 'invalid-device' };
-    return { outcome: await this.devices.dispatchPowerAction(action) };
+    if (!device || !this.canControl(device, action.value)) return { device: pending.device, outcome: 'invalid-device' };
+    return { device: pending.device, ...await this.devices.dispatchPowerActionWithReport(action) };
   }
 
   private findSession(authorization: AssistantAuthorization): OperatorSession | undefined {
