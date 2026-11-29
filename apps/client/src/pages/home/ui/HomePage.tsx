@@ -3,8 +3,12 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import Container from '@mui/material/Container';
+import Dialog from '@mui/material/Dialog';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
 import Skeleton from '@mui/material/Skeleton';
 import Typography from '@mui/material/Typography';
+import { OperatorLoginForm } from '@/features/operator-login';
 import { useHomeSettings } from '@/shared/api/home-settings';
 import { useDeviceStream } from '@/shared/api/use-device-stream';
 import { HomeHeader } from '@/widgets/home-header';
@@ -22,6 +26,7 @@ const AssistantPanel = lazy(() => import('./AssistantPanel').then(
 
 export function HomePage() {
   const [assistantPanel, setAssistantPanel] = useState<'idle' | 'open' | 'closed'>('idle');
+  const [loginOpen, setLoginOpen] = useState(false);
   const assistantOpen = assistantPanel === 'open';
   const assistantToggle = useRef<HTMLButtonElement>(null);
   const { status, devices } = useDeviceStream();
@@ -102,6 +107,7 @@ export function HomePage() {
                       live={live}
                       displayName={preference?.displayName ?? device.friendlyName}
                       roomName={preference?.roomId ? roomNames.get(preference.roomId) : undefined}
+                      onLoginRequired={() => setLoginOpen(true)}
                     />
                   );
                 })}
@@ -114,6 +120,12 @@ export function HomePage() {
             </Suspense>
           )}
         </div>
+        <Dialog open={loginOpen} onClose={() => setLoginOpen(false)} aria-labelledby="device-login-title">
+          <DialogTitle id="device-login-title">Вход для управления устройствами</DialogTitle>
+          <DialogContent>
+            <OperatorLoginForm onLogin={() => setLoginOpen(false)} onCancel={() => setLoginOpen(false)} />
+          </DialogContent>
+        </Dialog>
       </Container>
     </>
   );

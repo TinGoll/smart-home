@@ -7,13 +7,15 @@ import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 import type {
-  AssistantDecision, AssistantHistoryMessage, AssistantMessage, AssistantOperatorSession, AssistantPowerProposal,
+  AssistantDecision, AssistantHistoryMessage, AssistantMessage, AssistantPowerProposal,
 } from '@smart-home/shared';
+import { OperatorLoginForm } from '@/features/operator-login';
+import { logoutOperator } from '@/shared/auth/operator-api';
+import { useOperatorSession } from '@/shared/auth/operator-session';
 import { deviceCommandLabels, powerActionLabels } from '@/shared/ui/device-command-labels';
 import {
-  decideAssistantAction, getAssistantMessageError, logoutAssistantOperator, sendAssistantMessage,
+  decideAssistantAction, getAssistantMessageError, sendAssistantMessage,
 } from '../api/assistant';
-import { AssistantOperatorForm } from './AssistantOperatorForm';
 import { AssistantTelegramSettings } from './AssistantTelegramSettings';
 import styles from './assistant-panel.module.css';
 
@@ -43,23 +45,28 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const [messagePending, setMessagePending] = useState(false);
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
   const [error, setError] = useState('');
-  const [session, setSession] = useState<AssistantOperatorSession | null>(null);
+  const { session, setSession } = useOperatorSession();
   const [showLogin, setShowLogin] = useState(false);
   const [telegramOpen, setTelegramOpen] = useState(false);
   const [proposal, setProposal] = useState<AssistantPowerProposal | null>(null);
   const [controlPending, setControlPending] = useState(false);
   const nextMessageId = useRef(0);
   const log = useRef<HTMLDivElement>(null);
+  const loginRequired = showLogin || (telegramOpen && !session);
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [open, mobile, telegramOpen, messages, messagePending, error]);
 
+  useEffect(() => {
+    if (!session) setProposal(null);
+  }, [session]);
+
   const expireTelegramSession = useCallback(() => {
-    setSession(null);
+    setSession((current) => current === session ? null : current);
     setProposal(null);
     setShowLogin(true);
-  }, []);
+  }, [session, setSession]);
 
   function toggleTelegram() {
     setTelegramOpen(!telegramOpen);
@@ -77,7 +84,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   }
 
   function retry() {
-    if (!failedTurn || messagePending || controlPending || showLogin) return;
+    if (!failedTurn || messagePending || controlPending || loginRequired) return;
     const { messageId, request } = failedTurn;
     log.current?.focus({ preventScroll: true });
     setMessages((current) => current.map((message) => message.id === messageId
@@ -95,7 +102,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       appendReply(reply.reply);
       if (reply.proposal) setProposal(reply.proposal);
       if (reply.requiresOperator) {
-        setSession(null);
+        setSession((current) => current === session ? null : current);
         setProposal(null);
         setShowLogin(true);
         setDraft((current) => current || request.message);
@@ -122,7 +129,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       const outcome = await decideAssistantAction(proposal.id, decision, session.token);
       setProposal(null);
       if (outcome === 'session-expired') {
-        setSession(null);
+        setSession((current) => current === session ? null : current);
         setShowLogin(true);
         appendReply('Сессия оператора истекла. Войди и отправь команду снова.');
       } else if (outcome === 'confirmation-unavailable') {
@@ -151,8 +158,8 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     setControlPending(true);
     setError('');
     try {
-      await logoutAssistantOperator(session.token);
-      setSession(null);
+      await logoutOperator(session.token);
+      setSession((current) => current === session ? null : current);
       setProposal(null);
       appendReply('Сессия оператора завершена.');
     } catch {
@@ -216,7 +223,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
                   {failure}
                 </Typography>
                 {failedTurn?.messageId === id && (
-                  <Button size="small" onClick={retry} disabled={controlPending || showLogin}>Повторить</Button>
+                  <Button size="small" onClick={retry} disabled={controlPending || loginRequired}>Повторить</Button>
                 )}
               </div>
             )}
@@ -229,7 +236,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
           {error}
         </Typography>
       )}
-      {proposal && (
+      {proposal && session && (
         <section aria-label="Подтверждение команды" className={styles.controls}>
           <Typography variant="body2" fontWeight={650}>{powerActionLabels[proposal.value]} {proposal.device}</Typography>
           <Typography variant="caption" color="text.secondary">
@@ -246,11 +253,14 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
           </div>
         </section>
       )}
-      {showLogin ? (
-        <AssistantOperatorForm
-          onLogin={(operator) => { setSession(operator); setShowLogin(false); }}
-          onCancel={() => { setShowLogin(false); setTelegramOpen(false); }}
-        />
+      {loginRequired ? (
+        <div className={styles.controls}>
+          <OperatorLoginForm
+            onLogin={() => setShowLogin(false)}
+            onCancel={() => { setShowLogin(false); setTelegramOpen(false); }}
+            cancelLabel="К чату"
+          />
+        </div>
       ) : (
         <form className={styles.form} onSubmit={submit}>
           <TextField

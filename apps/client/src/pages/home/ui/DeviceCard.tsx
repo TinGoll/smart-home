@@ -5,7 +5,10 @@ import Card from '@mui/material/Card';
 import Chip from '@mui/material/Chip';
 import Switch from '@mui/material/Switch';
 import Typography from '@mui/material/Typography';
-import { sendDeviceCommand } from '@/shared/api/device-command';
+import { Link } from 'react-router';
+import { DeviceCommandError, sendDeviceCommand } from '@/shared/api/device-command';
+import { useOperatorSession } from '@/shared/auth/operator-session';
+import { quickControlPath } from '@/shared/config/quick-control';
 import styles from './dashboard.module.css';
 
 const kindLabels = {
@@ -22,17 +25,19 @@ const availabilityLabels = {
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const streamUpdateTimeoutMs = 5_000;
 
-type CommandRequest = { status: 'idle' | 'sending' | 'failed' } | { status: 'accepted'; value: SwitchState };
+type CommandRequest = { status: 'idle' | 'sending' | 'failed' | 'forbidden' } | { status: 'accepted'; value: SwitchState };
 
 interface DeviceCardProps {
   device: DeviceView;
   live: boolean;
   displayName: string;
   roomName?: string;
+  onLoginRequired: () => void;
 }
 
-export function DeviceCard({ device, displayName, live, roomName }: DeviceCardProps) {
+export function DeviceCard({ device, displayName, live, roomName, onLoginRequired }: DeviceCardProps) {
   const titleId = useId();
+  const { session, setSession } = useOperatorSession();
   const [request, setRequest] = useState<CommandRequest>({ status: 'idle' });
   const { model, kind, availability, capabilities, reportedState, pendingCommand } = device;
   const stateCapability = capabilities.find((capability) => capability.property === 'state');
@@ -54,7 +59,8 @@ export function DeviceCard({ device, displayName, live, roomName }: DeviceCardPr
   } else if (awaitingUpdate) {
     commandStatus = 'Ожидаем обновления от сервера…';
   }
-  const commandFailed = request.status === 'failed' && commandStatus === undefined;
+  const commandError = request.status === 'failed' ? 'Сервер не подтвердил приём команды.'
+    : request.status === 'forbidden' ? 'Нет доступа к управлению этим устройством.' : undefined;
 
   useEffect(() => {
     if (!accepted) return;
@@ -71,10 +77,21 @@ export function DeviceCard({ device, displayName, live, roomName }: DeviceCardPr
     if (disabled || !supportedActions.includes(value) || value === state) return;
     setRequest({ status: 'sending' });
     try {
-      await sendDeviceCommand(device.id, { property: 'state', value });
+      const command = { property: 'state', value } as const;
+      const token = window.location.protocol === 'https:' ? session?.token : undefined;
+      await sendDeviceCommand(device.id, command, token).catch((error: unknown) => {
+        if (token || !session || !(error instanceof DeviceCommandError) || error.status !== 401) throw error;
+        return sendDeviceCommand(device.id, command, session.token);
+      });
       setRequest({ status: 'accepted', value });
-    } catch {
-      setRequest({ status: 'failed' });
+    } catch (error) {
+      if (error instanceof DeviceCommandError && error.status === 401) {
+        setSession((current) => current === session ? null : current);
+        setRequest({ status: 'idle' });
+        onLoginRequired();
+      } else {
+        setRequest({ status: error instanceof DeviceCommandError && error.status === 403 ? 'forbidden' : 'failed' });
+      }
     }
   }
 
@@ -126,9 +143,9 @@ export function DeviceCard({ device, displayName, live, roomName }: DeviceCardPr
             <Typography component="div" variant="body2" className={styles.commandFeedback}
               color={waitingForDevice || awaitingUpdate ? 'warning.light' : 'text.secondary'}>
               <span role="status">{commandStatus}</span>
-              {commandFailed && (
+              {commandError && commandStatus === undefined && (
                 <Typography component="span" role="alert" variant="inherit" color="error.light">
-                  Сервер не подтвердил приём команды.
+                  {commandError}
                 </Typography>
               )}
             </Typography>
@@ -145,6 +162,9 @@ export function DeviceCard({ device, displayName, live, roomName }: DeviceCardPr
           </div>
         </div>
       )}
+      <Button component={Link} to={quickControlPath(device.id)} size="small" sx={{ alignSelf: 'start' }}>
+        Страница устройства
+      </Button>
     </Card>
   );
 }

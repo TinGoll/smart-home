@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { join } from 'node:path';
-import { readAutomationTimeZone, readMqttPort, readServerPort, readSqlitePath } from '../src/config';
+import { readAutomationTimeZone, readMqttPort, readQuickControlOrigin, readServerPort, readSqlitePath } from '../src/config';
 
 describe.each([
   ['SERVER_PORT', 3000, readServerPort],
@@ -35,4 +35,13 @@ it('uses the system time zone by default and accepts a configured named zone', (
   expect(readAutomationTimeZone('Europe/Moscow')).toBe('Europe/Moscow');
   expect(() => readAutomationTimeZone('+00:00')).toThrow('AUTOMATIONS_TIME_ZONE');
   expect(() => readAutomationTimeZone('Europe/Unknown')).toThrow('AUTOMATIONS_TIME_ZONE');
+});
+
+it('accepts only a canonical HTTPS origin for phone access', () => {
+  expect(readQuickControlOrigin(undefined)).toBeUndefined();
+  expect(readQuickControlOrigin('https://192.168.1.20:8443')).toBe('https://192.168.1.20:8443');
+  for (const value of ['', 'http://192.168.1.20:8443', 'https://home.local/', 'https://home.local/path',
+    'https://home.local?url=secret', 'https://user:secret@home.local', 'https://home.local#']) {
+    expect(() => readQuickControlOrigin(value)).toThrow('QUICK_CONTROL_ORIGIN');
+  }
 });

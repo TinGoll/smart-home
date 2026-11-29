@@ -5,7 +5,7 @@ import {
 import type {
   AssistantActionResult, AssistantDecision, AssistantHistoryMessage, AssistantMessage, AssistantOperatorSession, AssistantReply,
 } from '@smart-home/shared';
-import { LocalOriginGuard } from '../http/local-origin';
+import { LocalOriginGuard, QuickControlOriginGuard } from '../http/local-origin';
 import { AssistantControlService, isOperatorToken } from './assistant-control.service';
 import { AssistantService } from './assistant.service';
 
@@ -56,7 +56,6 @@ class AssistantDecisionPipe implements PipeTransform<unknown, AssistantDecision>
 }
 
 @Controller('api/assistant')
-@UseGuards(LocalOriginGuard)
 export class AssistantController {
   constructor(
     private readonly assistant: AssistantService,
@@ -64,6 +63,7 @@ export class AssistantController {
   ) {}
 
   @Post('messages')
+  @UseGuards(LocalOriginGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   reply(
@@ -74,6 +74,7 @@ export class AssistantController {
   }
 
   @Post('session')
+  @UseGuards(QuickControlOriginGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   login(@Body(AssistantOperatorTokenPipe) token: string): AssistantOperatorSession {
@@ -81,6 +82,7 @@ export class AssistantController {
   }
 
   @Delete('session')
+  @UseGuards(QuickControlOriginGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   @Header('Cache-Control', 'no-store')
   logout(@Headers('authorization') authorization: string | undefined): void {
@@ -88,6 +90,7 @@ export class AssistantController {
   }
 
   @Post('confirmations/:id')
+  @UseGuards(LocalOriginGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   decide(

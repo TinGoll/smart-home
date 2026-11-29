@@ -2,12 +2,13 @@ import 'reflect-metadata';
 import { ConsoleLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { readServerPort } from './config';
+import { readQuickControlOrigin, readServerPort } from './config';
 
 const logger = new ConsoleLogger({ json: true });
 
 async function bootstrap() {
   const port = readServerPort(process.env.SERVER_PORT);
+  readQuickControlOrigin(process.env.QUICK_CONTROL_ORIGIN);
   const app = await NestFactory.create(AppModule, { logger, abortOnError: false });
   try {
     app.enableShutdownHooks();

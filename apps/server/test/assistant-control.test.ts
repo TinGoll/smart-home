@@ -1,15 +1,18 @@
 import 'reflect-metadata';
+import { once } from 'node:events';
 import { afterAll, beforeAll, beforeEach, expect, it, jest } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { AssistantPowerProposal, DeviceView } from '@smart-home/shared';
 import { MqttClient } from 'mqtt';
+import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module';
 import * as config from '../src/config';
 import { DevicesService } from '../src/devices/devices.service';
 import { HomeSettingsService } from '../src/home-settings/home-settings.service';
 
 const operatorKey = 'ab'.repeat(32);
+const phoneOrigin = 'https://smart-home.example:8443';
 const lamp: DeviceView = {
   id: '0x0200000000000001', friendlyName: 'sim_lamp', kind: 'light', model: null,
   availability: 'online', reportedState: { state: 'ON' }, pendingCommand: null,
@@ -30,6 +33,7 @@ beforeAll(async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey,
     ASSISTANT_CONTROL_DEVICE_IDS: [lamp.id, readOnly.id].join(','), ASSISTANT_OPERATOR_NAME: 'Алексей',
+    QUICK_CONTROL_ORIGIN: phoneOrigin,
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
@@ -167,8 +171,71 @@ it('requires an unambiguous target and revalidates device capabilities after con
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-async function login(): Promise<string> {
-  const response = await post('session', { token: operatorKey });
+it('requires an active operator and an allowlisted device for direct power commands', async () => {
+  const start = Date.now();
+  using clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  using command = jest.spyOn(app.get(DevicesService), 'command').mockResolvedValue({
+    deviceId: lamp.id, property: 'state', value: 'OFF', status: 'accepted',
+  });
+  const send = (id: string, token?: string, requestOrigin?: string) => {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (requestOrigin) headers.set('Origin', requestOrigin);
+    return fetch(`${origin}/devices/${id}/commands`, {
+      method: 'POST', headers, body: JSON.stringify({ property: 'state', value: 'OFF' }),
+    });
+  };
+
+  expect((await send(lamp.id)).status).toBe(401);
+  const first = await login(phoneOrigin);
+  expect((await send(lamp.id, first, 'https://different.example')).status).toBe(403);
+  expect((await send(unlisted.id, first, phoneOrigin)).status).toBe(403);
+  expect(command).not.toHaveBeenCalled();
+  expect((await send(lamp.id.toUpperCase(), first, phoneOrigin)).status).toBe(202);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(command).toHaveBeenCalledWith(lamp.id, { property: 'state', value: 'OFF' });
+
+  const logout = await fetch(`${origin}/api/assistant/session`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${first}`, Origin: phoneOrigin },
+  });
+  expect(logout.status).toBe(204);
+  expect((await send(lamp.id, first)).status).toBe(401);
+  const next = await login(phoneOrigin);
+  clock.mockReturnValue(start + 15 * 60_000);
+  expect((await send(lamp.id, next, phoneOrigin)).status).toBe(401);
+  expect(command).toHaveBeenCalledTimes(1);
+});
+
+it('serves separate standalone manifests with stable identity through a rename', async () => {
+  const manifest = async (id: string): Promise<unknown> => {
+    const response = await fetch(`${origin}/devices/${id}/manifest.webmanifest`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('application/manifest+json');
+    return response.json();
+  };
+  const firstPath = `/quick-control/${lamp.id}`;
+  const secondPath = `/quick-control/${unlisted.id}`;
+  expect(await manifest(lamp.id)).toMatchObject({
+    id: firstPath, start_url: firstPath, scope: firstPath, name: 'Люстра', display: 'standalone',
+    icons: [{ sizes: '192x192' }, { sizes: '512x512' }],
+  });
+  expect(await manifest(unlisted.id)).toMatchObject({ id: secondPath, start_url: secondPath });
+  catalog = [{ ...unlisted, friendlyName: 'Розетка' }];
+  expect(await manifest(unlisted.id)).toMatchObject({ id: secondPath, start_url: secondPath, name: 'Розетка' });
+  expect((await fetch(`${origin}/devices/invalid/manifest.webmanifest`)).status).toBe(400);
+});
+
+it('opens the device stream from the configured HTTPS origin', async () => {
+  const socket = new WebSocket(origin.replace(/^http:/, 'ws:') + '/devices/events', { origin: phoneOrigin });
+  try {
+    await once(socket, 'open', { signal: AbortSignal.timeout(2_000) });
+  } finally {
+    socket.terminate();
+  }
+});
+
+async function login(requestOrigin?: string): Promise<string> {
+  const response = await post('session', { token: operatorKey }, { origin: requestOrigin });
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
   const body: unknown = await response.json();

@@ -35,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -465,6 +466,101 @@ it('manages the Telegram link from the assistant with the current operator sessi
   expect(screen.queryByLabelText('Ключ оператора')).toBeNull();
 });
 
+it('opens a device link from the overview and uses its IEEE address after a rename', async () => {
+  const { unmount } = renderDashboard();
+  showDevices([lamp, plug]);
+  const lampLink = within(screen.getByRole('article', { name: 'sim_lamp' }))
+    .getByRole('link', { name: 'Страница устройства' });
+  expect(lampLink.getAttribute('href')).toBe(`/quick-control/${lamp.id}`);
+  const plugLink = within(screen.getByRole('article', { name: 'sim_plug' }))
+    .getByRole('link', { name: 'Страница устройства' });
+  expect(plugLink.getAttribute('href')).toBe(`/quick-control/${plug.id}`);
+
+  fireEvent.click(lampLink);
+  await screen.findByText('Подключение…');
+  emit({ status: 'live', devices: [{ ...lamp, friendlyName: 'Люстра' }, plug] });
+  expect(screen.getByRole('heading', { name: 'Люстра' })).toBeTruthy();
+  expect(document.querySelector('link[rel="manifest"]')?.getAttribute('href'))
+    .toBe(`/devices/${lamp.id}/manifest.webmanifest`);
+  unmount();
+  expect(document.querySelector('link[rel="manifest"]')).toBeNull();
+});
+
+it('keeps a shortcut on its device through login, reports, logout and session rejection', async () => {
+  const path = `/quick-control/${plug.id}`;
+  const token = 'ab'.repeat(32);
+  const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+  const operator = Response.json({ token, expiresAt });
+  render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>);
+  await screen.findByText('Подключение…');
+  showDevices([lamp, plug]);
+  const power = screen.getByRole<HTMLButtonElement>('button', { name: 'Включить' });
+  const commandFeedback = screen.getAllByRole('status').find((status) => status.textContent === '');
+  expect(commandFeedback).toBeTruthy();
+  expect(power.disabled).toBe(true);
+  expect(document.querySelector('link[rel="manifest"]')?.getAttribute('href'))
+    .toBe(`/devices/${plug.id}/manifest.webmanifest`);
+
+  async function signIn() {
+    send.mockResolvedValueOnce(operator.clone());
+    fireEvent.change(screen.getByLabelText('Ключ оператора'), { target: { value: 'cd'.repeat(32) } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Войти' })); });
+    expect(screen.getByRole('heading', { name: 'sim_plug' })).toBeTruthy();
+    expect(screen.queryByLabelText('Ключ оператора')).toBeNull();
+  }
+
+  await signIn();
+  expect(power.disabled).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
+  showDevices([lamp, { ...plug, availability: 'offline' }]);
+  expect(power.disabled).toBe(true);
+  expect(screen.getByText('Не в сети')).toBeTruthy();
+  showDevices([lamp, plug]);
+
+  send.mockResolvedValueOnce(new Response(null, { status: 202 }));
+  await act(async () => { fireEvent.click(power); });
+  expect(new Headers(send.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+  expect(send.mock.calls[1]?.[0]).toBe(`/devices/${plug.id}/commands`);
+  expect(screen.getByText('Выключено')).toBeTruthy();
+  expect(power.disabled).toBe(true);
+  const pending = { property: 'state', value: 'ON', expiresAt } as const;
+  showDevices([lamp, { ...plug, pendingCommand: pending }]);
+  expect(screen.getByText('Ожидание отчёта устройства…')).toBe(commandFeedback);
+  showDevices([lamp, { ...plug, reportedState: { state: 'ON' } }]);
+  expect(commandFeedback?.textContent).toBe('');
+  expect(screen.getByText('Включено')).toBeTruthy();
+  const off = screen.getByRole<HTMLButtonElement>('button', { name: 'Выключить' });
+  expect(off.disabled).toBe(false);
+
+  send.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await act(async () => { fireEvent.click(off); });
+  expect(screen.getByText('Сессия завершилась. Войдите снова.')).toBeTruthy();
+  expect(off.disabled).toBe(true);
+  await signIn();
+  expect(off.disabled).toBe(false);
+  expect(send).toHaveBeenCalledTimes(4);
+
+  vi.useFakeTimers();
+  try {
+    send.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    await act(async () => { fireEvent.click(off); });
+    expect(off.disabled).toBe(true);
+    act(() => vi.advanceTimersByTime(11_000));
+    expect(screen.getByText('Устройство не подтвердило команду вовремя.')).toBeTruthy();
+    expect(screen.getByText('Включено')).toBeTruthy();
+    expect(off.disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Выйти' })); });
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/session', expect.objectContaining({ method: 'DELETE' }));
+  expect(screen.getByLabelText('Ключ оператора')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'sim_plug' })).toBeTruthy();
+  expect(off.disabled).toBe(true);
+});
+
 async function askAssistant(question: string, reply: string): Promise<void> {
   send.mockResolvedValueOnce(Response.json({ reply }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение' }), { target: { value: question } });
@@ -477,7 +573,7 @@ function renderDashboard() {
 }
 
 function emit(state: DeviceStreamState): void {
-  const receive = vi.mocked(watchDevices).mock.calls[0]?.[0];
+  const receive = vi.mocked(watchDevices).mock.calls.at(-1)?.[0];
   if (!receive) throw new Error('Device stream is not subscribed');
   act(() => receive(state));
 }

@@ -97,9 +97,13 @@ export class AssistantControlService {
   }
 
   canControl(device: DeviceView, value: SwitchState): boolean {
-    return this.allowedDevices.has(device.id) && (device.kind === 'light' || device.kind === 'switch')
+    return this.allowsDevice(device.id) && (device.kind === 'light' || device.kind === 'switch')
       && device.capabilities.some((capability) =>
         capability.property === 'state' && capability.reported && capability.writable && capability.values.includes(value));
+  }
+
+  allowsDevice(id: string): boolean {
+    return this.allowedDevices.has(id);
   }
 
   propose(authorization: AssistantAuthorization, action: DevicePowerAction, label: string): AssistantPowerProposal | undefined {

@@ -1,5 +1,5 @@
 import type {
-  AssistantActionResult, AssistantDecision, AssistantMessage, AssistantOperatorSession, AssistantPowerProposal, AssistantReply,
+  AssistantActionResult, AssistantDecision, AssistantMessage, AssistantPowerProposal, AssistantReply,
   TelegramLinkCode, TelegramLinkStatus,
 } from '@smart-home/shared';
 import { isDeviceCommandOutcome } from '@/shared/api/device-payload';
@@ -33,24 +33,6 @@ export function getAssistantMessageError(error: unknown): string {
     return 'Ассистент не успел ответить.';
   }
   return 'Ассистент сейчас недоступен.';
-}
-
-export async function loginAssistantOperator(token: string): Promise<AssistantOperatorSession | null> {
-  const response = await requestAssistant('session', 'POST', { token });
-  if (response.status === 400 || response.status === 401) return null;
-  if (!response.ok) throw new Error('Operator login failed');
-
-  const data: unknown = await response.json();
-  if (!isRecord(data) || typeof data.token !== 'string' || data.token.length !== 64
-      || !/^[0-9a-f]+$/u.test(data.token) || !isTime(data.expiresAt)) {
-    throw new Error('Invalid operator session');
-  }
-  return { token: data.token, expiresAt: data.expiresAt };
-}
-
-export async function logoutAssistantOperator(token: string): Promise<void> {
-  const response = await requestAssistant('session', 'DELETE', undefined, token);
-  if (!response.ok) throw new Error('Operator logout failed');
 }
 
 export async function decideAssistantAction(

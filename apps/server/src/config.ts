@@ -8,6 +8,15 @@ export function readMqttPort(value: string | undefined): number {
   return readPort(value, 1883, 'MQTT_PORT');
 }
 
+export function readQuickControlOrigin(value: string | undefined): string | undefined {
+  if (value === undefined) return;
+  const url = URL.parse(value);
+  if (url?.protocol !== 'https:' || url.origin !== value) {
+    throw new Error('QUICK_CONTROL_ORIGIN must be an HTTPS origin without a path or trailing slash');
+  }
+  return url.origin;
+}
+
 export function readSqlitePath(value: string | undefined): string {
   const path = value ?? 'smart-home.sqlite';
   if (path.trim() === '' || path.includes('\0') || !/\.(sqlite|db)$/i.test(path)) {
