@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { AssistantHistoryMessage, AssistantReply, DeviceView } from '@smart-home/shared';
 import { DevicesService } from '../devices/devices.service';
 import { HomeSettingsService } from '../home-settings/home-settings.service';
-import { AssistantControlService } from './assistant-control.service';
+import { AssistantControlService, type AssistantAuthorization } from './assistant-control.service';
 import { ASSISTANT_PROVIDER, normalizeAssistantText, readLocalStatusQuestion, type AssistantIntent, type AssistantProvider } from './assistant-provider';
 
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -29,7 +29,9 @@ export class AssistantService {
     private readonly control: AssistantControlService,
   ) {}
 
-  async reply(message: string, authorization?: string, history?: readonly AssistantHistoryMessage[]): Promise<AssistantReply> {
+  async reply(
+    message: string, authorization?: AssistantAuthorization, history?: readonly AssistantHistoryMessage[],
+  ): Promise<AssistantReply> {
     const local = readLocalStatusQuestion(normalizeAssistantText(message));
     if (local) {
       const reply = await this.deviceReply(local);
@@ -47,7 +49,7 @@ export class AssistantService {
   }
 
   private async deviceReply(
-    intent: Extract<AssistantIntent, { query: string }>, authorization?: string,
+    intent: Extract<AssistantIntent, { query: string }>, authorization?: AssistantAuthorization,
   ): Promise<AssistantReply | undefined> {
     if (intent.kind === 'set-power') {
       if (!this.control.enabled) return { reply: 'Управление через ассистента отключено.' };

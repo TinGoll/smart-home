@@ -1,5 +1,6 @@
 import type {
   AssistantActionResult, AssistantDecision, AssistantMessage, AssistantOperatorSession, AssistantPowerProposal, AssistantReply,
+  TelegramLinkCode, TelegramLinkStatus,
 } from '@smart-home/shared';
 import { isDeviceCommandOutcome } from '@/shared/api/device-payload';
 
@@ -67,8 +68,39 @@ export async function decideAssistantAction(
   return data.outcome;
 }
 
+export class TelegramOperatorExpired extends Error {}
+
+export async function getTelegramLinkStatus(token: string): Promise<TelegramLinkStatus> {
+  const response = await requestTelegramLink('telegram', 'GET', token);
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.enabled !== 'boolean' || typeof data.linked !== 'boolean') {
+    throw new Error('Invalid Telegram link status');
+  }
+  return { enabled: data.enabled, linked: data.linked };
+}
+
+export async function issueTelegramCode(token: string): Promise<TelegramLinkCode> {
+  const response = await requestTelegramLink('telegram/code', 'POST', token);
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.code !== 'string' || !/^[0-9a-f]{32}$/u.test(data.code) || !isTime(data.expiresAt)) {
+    throw new Error('Invalid Telegram link code');
+  }
+  return { code: data.code, expiresAt: data.expiresAt };
+}
+
+export async function revokeTelegramLink(token: string): Promise<void> {
+  await requestTelegramLink('telegram', 'DELETE', token);
+}
+
+async function requestTelegramLink(path: string, method: 'GET' | 'POST' | 'DELETE', token: string): Promise<Response> {
+  const response = await requestAssistant(path, method, undefined, token);
+  if (response.status === 401) throw new TelegramOperatorExpired();
+  if (!response.ok) throw new Error('Telegram link request failed');
+  return response;
+}
+
 function requestAssistant(
-  path: string, method: 'POST' | 'DELETE', body?: object, token?: string, timeout = 5_000,
+  path: string, method: 'GET' | 'POST' | 'DELETE', body?: object, token?: string, timeout = 5_000,
 ): Promise<Response> {
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');

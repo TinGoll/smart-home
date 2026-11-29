@@ -197,3 +197,13 @@ export type AssistantDecision = 'confirm' | 'cancel';
 export interface AssistantActionResult {
   outcome: DeviceCommandOutcome | 'cancelled';
 }
+
+export interface TelegramLinkStatus {
+  enabled: boolean;
+  linked: boolean;
+}
+
+export interface TelegramLinkCode {
+  code: string;
+  expiresAt: string;
+}

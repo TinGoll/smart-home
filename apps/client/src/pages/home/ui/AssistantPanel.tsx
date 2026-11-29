@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import Paper from '@mui/material/Paper';
@@ -14,6 +14,7 @@ import {
   decideAssistantAction, getAssistantMessageError, logoutAssistantOperator, sendAssistantMessage,
 } from '../api/assistant';
 import { AssistantOperatorForm } from './AssistantOperatorForm';
+import { AssistantTelegramSettings } from './AssistantTelegramSettings';
 import styles from './assistant-panel.module.css';
 
 interface Message {
@@ -37,6 +38,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const [error, setError] = useState('');
   const [session, setSession] = useState<AssistantOperatorSession | null>(null);
   const [showLogin, setShowLogin] = useState(false);
+  const [telegramOpen, setTelegramOpen] = useState(false);
   const [proposal, setProposal] = useState<AssistantPowerProposal | null>(null);
   const [controlPending, setControlPending] = useState(false);
   const nextMessageId = useRef(0);
@@ -44,7 +46,18 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [open, mobile, messages, pendingMessage, error]);
+  }, [open, mobile, telegramOpen, messages, pendingMessage, error]);
+
+  const expireTelegramSession = useCallback(() => {
+    setSession(null);
+    setProposal(null);
+    setShowLogin(true);
+  }, []);
+
+  function toggleTelegram() {
+    setTelegramOpen(!telegramOpen);
+    setShowLogin(!telegramOpen && !session);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -144,7 +157,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     <div className={styles.heading}>
       <Typography id="assistant-title" component="h2" variant="h6">Ассистент</Typography>
       <div className={styles.actions}>
-        {session && (
+        {session && !telegramOpen && (
           <Button
             size="small"
             title={`Сессия оператора до ${new Date(session.expiresAt).toLocaleTimeString('ru-RU')}`}
@@ -154,11 +167,18 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             Выйти
           </Button>
         )}
+        {(!telegramOpen || session) && (
+          <Button size="small" onClick={toggleTelegram} disabled={controlPending || Boolean(pendingMessage)}>
+            {telegramOpen ? 'К чату' : 'Telegram'}
+          </Button>
+        )}
         <Button size="small" onClick={onClose}>Закрыть</Button>
       </div>
     </div>
   );
-  const chat = (
+  const chat = telegramOpen && session ? (
+    <AssistantTelegramSettings key={session.token} token={session.token} onSessionExpired={expireTelegramSession} />
+  ) : (
     <>
       <div ref={log} role="log" aria-label="Диалог" className={styles.log} tabIndex={0}>
         {visibleMessages.length === 0 && (
@@ -199,7 +219,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       {showLogin ? (
         <AssistantOperatorForm
           onLogin={(operator) => { setSession(operator); setShowLogin(false); }}
-          onCancel={() => setShowLogin(false)}
+          onCancel={() => { setShowLogin(false); setTelegramOpen(false); }}
         />
       ) : (
         <form className={styles.form} onSubmit={submit}>

@@ -22,9 +22,12 @@ const confirmationLifetimeMs = 60_000;
 const maxSessions = 16;
 const maxAllowedDevices = 256;
 
+export type AssistantAuthorization = string | symbol | undefined;
+
 @Injectable()
 export class AssistantControlService {
   private readonly sessions = new Map<string, OperatorSession>();
+  private linkedOperator: { key: symbol; session: OperatorSession } | undefined;
   private readonly operatorToken: Buffer | undefined;
   private readonly allowedDevices: ReadonlySet<string>;
 
@@ -67,7 +70,21 @@ export class AssistantControlService {
     if (token) this.sessions.delete(token);
   }
 
-  isOperator(authorization: string | undefined): boolean {
+  webOperatorExpiresAt(authorization: string | undefined): number | undefined {
+    return this.findSession(authorization)?.expiresAt;
+  }
+
+  openLinkedOperator(): symbol {
+    const key = Symbol();
+    this.linkedOperator = { key, session: { expiresAt: Infinity } };
+    return key;
+  }
+
+  closeLinkedOperator(key: symbol): void {
+    if (this.linkedOperator?.key === key) this.linkedOperator = undefined;
+  }
+
+  isOperator(authorization: AssistantAuthorization): boolean {
     return this.findSession(authorization) !== undefined;
   }
 
@@ -77,7 +94,7 @@ export class AssistantControlService {
         capability.property === 'state' && capability.reported && capability.writable && capability.values.includes(value));
   }
 
-  propose(authorization: string | undefined, action: DevicePowerAction, label: string): AssistantPowerProposal | undefined {
+  propose(authorization: AssistantAuthorization, action: DevicePowerAction, label: string): AssistantPowerProposal | undefined {
     const session = this.findSession(authorization);
     if (!session) return;
 
@@ -87,7 +104,7 @@ export class AssistantControlService {
     return { id, device: label, value: action.value, expiresAt: new Date(expiresAt).toISOString() };
   }
 
-  async decide(authorization: string | undefined, id: string, decision: AssistantDecision): Promise<AssistantActionResult> {
+  async decide(authorization: AssistantAuthorization, id: string, decision: AssistantDecision): Promise<AssistantActionResult> {
     const session = this.findSession(authorization);
     if (!session) throw new UnauthorizedException('Operator session required');
 
@@ -103,7 +120,10 @@ export class AssistantControlService {
     return { outcome: await this.devices.dispatchPowerAction(action) };
   }
 
-  private findSession(authorization: string | undefined): OperatorSession | undefined {
+  private findSession(authorization: AssistantAuthorization): OperatorSession | undefined {
+    if (typeof authorization === 'symbol') {
+      return this.enabled && this.linkedOperator?.key === authorization ? this.linkedOperator.session : undefined;
+    }
     const token = readBearer(authorization);
     if (!token) return;
     const session = this.sessions.get(token);

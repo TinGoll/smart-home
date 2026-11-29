@@ -6,9 +6,10 @@ import { HealthController } from './health.controller';
 import { HomeSettingsModule } from './home-settings/home-settings.module';
 import { ScenesModule } from './scenes/scenes.module';
 import { TelemetryModule } from './telemetry/telemetry.module';
+import { TelegramModule } from './telegram/telegram.module';
 
 @Module({
-  imports: [DevicesModule, HomeSettingsModule, AutomationsModule, ScenesModule, TelemetryModule, AssistantModule],
+  imports: [DevicesModule, HomeSettingsModule, AutomationsModule, ScenesModule, TelemetryModule, AssistantModule, TelegramModule],
   controllers: [HealthController],
 })
 export class AppModule {}

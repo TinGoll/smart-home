@@ -385,6 +385,50 @@ it('requires login and an explicit confirmation before an assistant action is su
   expect(timeouts.mock.calls).toEqual([[25_000], [5_000], [25_000], [5_000], [25_000], [25_000], [5_000]]);
 });
 
+it('manages the Telegram link from the assistant with the current operator session', async () => {
+  const sessionToken = 'ab'.repeat(32);
+  const operatorKey = 'cd'.repeat(32);
+  const code = 'ef'.repeat(16);
+  const expiresAt = '2030-01-01T10:15:00.000Z';
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Telegram' }));
+  expect(send).not.toHaveBeenCalled();
+
+  send.mockResolvedValueOnce(Response.json({ token: sessionToken, expiresAt }));
+  send.mockResolvedValueOnce(Response.json({ enabled: true, linked: false }));
+  fireEvent.change(screen.getByLabelText('Ключ оператора'), { target: { value: operatorKey } });
+  fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
+  const issue = await screen.findByRole('button', { name: 'Получить код' });
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/telegram', expect.objectContaining({ method: 'GET' }));
+
+  send.mockResolvedValueOnce(Response.json({ code, expiresAt }));
+  fireEvent.click(issue);
+  expect(await screen.findByText('/link ' + code)).toBeTruthy();
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/telegram/code', expect.objectContaining({ method: 'POST' }));
+
+  send.mockResolvedValueOnce(Response.json({ enabled: true, linked: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить статус' }));
+  const revoke = await screen.findByRole('button', { name: 'Отозвать привязку' });
+  expect(screen.queryByText('/link ' + code)).toBeNull();
+
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(revoke);
+  expect(await screen.findByRole('button', { name: 'Получить код' })).toBeTruthy();
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/telegram', expect.objectContaining({ method: 'DELETE' }));
+  for (const [, init] of send.mock.calls.slice(1)) {
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
+  }
+
+  let rejected: ((response: Response) => void) | undefined;
+  send.mockImplementationOnce(() => new Promise((resolve) => { rejected = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить статус' }));
+  fireEvent.click(screen.getByRole('button', { name: 'К чату' }));
+  await act(async () => rejected?.(new Response(null, { status: 401 })));
+  expect(screen.getByRole('button', { name: 'Выйти' })).toBeTruthy();
+  expect(screen.queryByLabelText('Ключ оператора')).toBeNull();
+});
+
 async function askAssistant(question: string, reply: string): Promise<void> {
   send.mockResolvedValueOnce(Response.json({ reply }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение' }), { target: { value: question } });

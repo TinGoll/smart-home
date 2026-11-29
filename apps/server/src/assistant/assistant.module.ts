@@ -12,6 +12,7 @@ import { OpenRouterAssistantProvider } from './openrouter-assistant.provider';
   imports: [DevicesModule, HomeSettingsModule],
   controllers: [AssistantController],
   providers: [AssistantService, AssistantControlService, { provide: ASSISTANT_PROVIDER, useFactory: createAssistantProvider }],
+  exports: [AssistantService, AssistantControlService],
 })
 export class AssistantModule {}
 

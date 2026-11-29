@@ -59,6 +59,15 @@
   gap: 4px;
 }
 
+.telegram {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
