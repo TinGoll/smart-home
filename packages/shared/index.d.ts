@@ -164,8 +164,14 @@ export interface MonitoringStatus {
   checkedAt: number;
 }
 
+export interface AssistantHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface AssistantMessage {
   message: string;
+  history?: AssistantHistoryMessage[];
 }
 
 export interface AssistantReply {

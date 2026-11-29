@@ -2,7 +2,9 @@ import {
   BadRequestException, Body, Controller, Delete, Header, Headers, HttpCode, HttpStatus,
   Param, ParseUUIDPipe, Post, UseGuards, type PipeTransform,
 } from '@nestjs/common';
-import type { AssistantActionResult, AssistantDecision, AssistantMessage, AssistantOperatorSession, AssistantReply } from '@smart-home/shared';
+import type {
+  AssistantActionResult, AssistantDecision, AssistantHistoryMessage, AssistantMessage, AssistantOperatorSession, AssistantReply,
+} from '@smart-home/shared';
 import { LocalOriginGuard } from '../http/local-origin';
 import { AssistantControlService, isOperatorToken } from './assistant-control.service';
 import { AssistantService } from './assistant.service';
@@ -10,11 +12,27 @@ import { AssistantService } from './assistant.service';
 class AssistantMessagePipe implements PipeTransform<unknown, AssistantMessage> {
   transform(value: unknown): AssistantMessage {
     if (typeof value !== 'object' || value === null || !('message' in value) || typeof value.message !== 'string'
-        || Object.keys(value).length !== 1 || value.message.length > 500 || !value.message.trim()) {
+        || Object.keys(value).some((key) => key !== 'message' && key !== 'history')
+        || value.message.length > 500 || !value.message.trim()) {
       throw new BadRequestException('Expected a message of 1 to 500 characters');
     }
-    return { message: value.message.trim() };
+    const message = value.message.trim();
+    if (!('history' in value)) return { message };
+    if (!Array.isArray(value.history) || value.history.length > 10) {
+      throw new BadRequestException('Expected up to 10 previous messages');
+    }
+    return { message, history: value.history.map(readHistoryMessage) };
   }
+}
+
+function readHistoryMessage(entry: unknown): AssistantHistoryMessage {
+  if (typeof entry !== 'object' || entry === null || !('role' in entry) || !('content' in entry)
+      || Object.keys(entry).length !== 2 || (entry.role !== 'user' && entry.role !== 'assistant')
+      || typeof entry.content !== 'string' || !entry.content.trim()
+      || entry.content.length > (entry.role === 'user' ? 500 : 2_000)) {
+    throw new BadRequestException('Invalid conversation history entry');
+  }
+  return { role: entry.role, content: entry.content.trim() };
 }
 
 class AssistantOperatorTokenPipe implements PipeTransform<unknown, string> {
@@ -49,10 +67,10 @@ export class AssistantController {
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   reply(
-    @Body(AssistantMessagePipe) { message }: AssistantMessage,
+    @Body(AssistantMessagePipe) { message, history }: AssistantMessage,
     @Headers('authorization') authorization: string | undefined,
   ): Promise<AssistantReply> {
-    return this.assistant.reply(message, authorization);
+    return this.assistant.reply(message, authorization, history);
   }
 
   @Post('session')

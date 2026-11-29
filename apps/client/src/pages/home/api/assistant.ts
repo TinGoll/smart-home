@@ -3,9 +3,15 @@ import type {
 } from '@smart-home/shared';
 import { isDeviceCommandOutcome } from '@/shared/api/device-payload';
 
+class AssistantMessageError extends Error {
+  constructor(readonly status: number) {
+    super('Assistant request failed');
+  }
+}
+
 export async function sendAssistantMessage(message: AssistantMessage, sessionToken?: string): Promise<AssistantReply> {
-  const response = await requestAssistant('messages', 'POST', message, sessionToken);
-  if (!response.ok) throw new Error('Assistant request failed');
+  const response = await requestAssistant('messages', 'POST', message, sessionToken, 25_000);
+  if (!response.ok) throw new AssistantMessageError(response.status);
 
   const data: unknown = await response.json();
   if (!isRecord(data) || typeof data.reply !== 'string' || !data.reply.trim()
@@ -15,6 +21,17 @@ export async function sendAssistantMessage(message: AssistantMessage, sessionTok
     throw new Error('Invalid assistant reply');
   }
   return { reply: data.reply, requiresOperator: data.requiresOperator, proposal: data.proposal };
+}
+
+export function getAssistantMessageError(error: unknown): string {
+  const status = error instanceof AssistantMessageError ? error.status : undefined;
+  if (status === 429) return 'У ассистента слишком много запросов. Подождите немного и отправьте сообщение ещё раз.';
+  if (status === 502) return 'OpenRouter вернул ответ, который не удалось прочитать. Отправьте сообщение ещё раз.';
+  if (status === 503) return 'Облачный чат временно недоступен. Если ошибка повторяется, проверьте подключение сервера и ключ OpenRouter.';
+  if (status === 504 || (error instanceof DOMException && error.name === 'TimeoutError')) {
+    return 'Ассистент не успел ответить. Попробуйте отправить сообщение ещё раз.';
+  }
+  return 'Ассистент сейчас недоступен. Попробуйте отправить сообщение ещё раз.';
 }
 
 export async function loginAssistantOperator(token: string): Promise<AssistantOperatorSession | null> {
@@ -50,12 +67,14 @@ export async function decideAssistantAction(
   return data.outcome;
 }
 
-function requestAssistant(path: string, method: 'POST' | 'DELETE', body?: object, token?: string): Promise<Response> {
+function requestAssistant(
+  path: string, method: 'POST' | 'DELETE', body?: object, token?: string, timeout = 5_000,
+): Promise<Response> {
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   return fetch(`/api/assistant/${path}`, {
-    method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: AbortSignal.timeout(5_000),
+    method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: AbortSignal.timeout(timeout),
   });
 }
 

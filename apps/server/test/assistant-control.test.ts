@@ -28,7 +28,8 @@ let catalog: DeviceView[];
 
 beforeAll(async () => {
   jest.replaceProperty(process, 'env', {
-    ...process.env, ASSISTANT_OPERATOR_TOKEN: operatorKey, ASSISTANT_CONTROL_DEVICE_IDS: [lamp.id, readOnly.id].join(','),
+    ...process.env, ASSISTANT_PROVIDER: 'mock', ASSISTANT_OPERATOR_TOKEN: operatorKey,
+    ASSISTANT_CONTROL_DEVICE_IDS: [lamp.id, readOnly.id].join(','),
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();

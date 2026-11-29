@@ -6,24 +6,32 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
-import type { AssistantDecision, AssistantOperatorSession, AssistantPowerProposal } from '@smart-home/shared';
+import type {
+  AssistantDecision, AssistantHistoryMessage, AssistantOperatorSession, AssistantPowerProposal,
+} from '@smart-home/shared';
 import { deviceCommandLabels, powerActionLabels } from '@/shared/ui/device-command-labels';
-import { decideAssistantAction, logoutAssistantOperator, sendAssistantMessage } from '../api/assistant';
+import {
+  decideAssistantAction, getAssistantMessageError, logoutAssistantOperator, sendAssistantMessage,
+} from '../api/assistant';
 import { AssistantOperatorForm } from './AssistantOperatorForm';
 import styles from './assistant-panel.module.css';
 
 interface Message {
   id: number;
-  role: 'user' | 'assistant';
+  role: AssistantHistoryMessage['role'];
   text: string;
 }
 
 const maxMessages = 20;
+const maxHistoryMessages = 10;
+const maxUserMessageLength = 500;
+const maxAssistantHistoryLength = 2_000;
 
 export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down('md'));
   const [messages, setMessages] = useState<Message[]>([]);
+  const [history, setHistory] = useState<AssistantHistoryMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [pendingMessage, setPendingMessage] = useState<Message | null>(null);
   const [error, setError] = useState('');
@@ -47,7 +55,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     setError('');
     setDraft('');
     try {
-      const reply = await sendAssistantMessage({ message: text }, session?.token);
+      const reply = await sendAssistantMessage(history.length ? { message: text, history } : { message: text }, session?.token);
       appendReply(reply.reply, question);
       if (reply.proposal) setProposal(reply.proposal);
       if (reply.requiresOperator) {
@@ -55,9 +63,17 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
         setProposal(null);
         setShowLogin(true);
         setDraft((current) => current || text);
+      } else {
+        const answer = reply.proposal
+          ? `${reply.reply.trim()} ${powerActionLabels[reply.proposal.value]} ${reply.proposal.device}.`
+          : reply.reply.trim();
+        appendHistory(
+          { role: 'user', content: text },
+          { role: 'assistant', content: answer.slice(0, maxAssistantHistoryLength) },
+        );
       }
-    } catch {
-      setError('Ассистент сейчас недоступен. Попробуйте отправить сообщение ещё раз.');
+    } catch (error) {
+      setError(getAssistantMessageError(error));
       setDraft((current) => current || text);
     } finally {
       setPendingMessage(null);
@@ -77,12 +93,12 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
         appendReply('Сессия оператора истекла. Войдите и отправьте команду снова.');
       } else if (outcome === 'confirmation-unavailable') {
         appendReply('Подтверждение недоступно. Отправьте команду снова.');
-      } else if (outcome === 'cancelled') {
-        appendReply('Действие отменено.');
-      } else if (outcome === 'accepted') {
-        appendReply('Команда отправлена. Состояние обновится после отчёта устройства.');
       } else {
-        appendReply(deviceCommandLabels[outcome] + '.');
+        const answer = outcome === 'cancelled' ? 'Действие отменено.'
+          : outcome === 'accepted' ? 'Команда отправлена. Состояние обновится после отчёта устройства.'
+            : deviceCommandLabels[outcome] + '.';
+        appendReply(answer);
+        appendHistory({ role: 'assistant', content: answer });
       }
     } catch {
       if (decision === 'confirm') {
@@ -115,6 +131,10 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   function appendReply(text: string, question?: Message) {
     const answer: Message = { id: nextMessageId.current++, role: 'assistant', text };
     setMessages((current) => current.concat(question ? [question, answer] : [answer]).slice(-maxMessages));
+  }
+
+  function appendHistory(...entries: AssistantHistoryMessage[]) {
+    setHistory((current) => current.concat(entries).slice(-maxHistoryMessages));
   }
 
   if (!open) return null;
@@ -188,7 +208,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
             size="small"
             fullWidth
             autoFocus
-            slotProps={{ htmlInput: { maxLength: 500 } }}
+            slotProps={{ htmlInput: { maxLength: maxUserMessageLength } }}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
           />

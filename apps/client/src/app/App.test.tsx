@@ -35,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -173,7 +174,7 @@ it('uses saved names and rooms and hides offline cards when configured', () => {
   expect(screen.getByText('Устройств в сети 1 из 2')).toBeTruthy();
 });
 
-it('answers from the desktop assistant panel and keeps the exchange when reopened', async () => {
+it('sends the previous exchange after reopening and clears it when leaving the dashboard', async () => {
   send.mockResolvedValueOnce(Response.json({ reply: '«Термометр» — 22,5 °C.' }));
   renderDashboard();
   const launcher = screen.getByRole('button', { name: 'Ассистент' });
@@ -181,7 +182,9 @@ it('answers from the desktop assistant panel and keeps the exchange when reopene
   const panel = within(await screen.findByRole('complementary', { name: 'Ассистент' }, { timeout: 4_000 }));
   const submit = panel.getByRole<HTMLButtonElement>('button', { name: 'Отправить' });
   expect(submit.disabled).toBe(true);
-  fireEvent.change(panel.getByRole('textbox', { name: 'Сообщение' }), { target: { value: '  Какая температура?  ' } });
+  const input = panel.getByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
+  expect(input.maxLength).toBe(500);
+  fireEvent.change(input, { target: { value: '  Какая температура?  ' } });
   fireEvent.click(submit);
   expect(send).toHaveBeenCalledWith('/api/assistant/messages', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ message: 'Какая температура?' }),
@@ -194,6 +197,47 @@ it('answers from the desktop assistant panel and keeps the exchange when reopene
   expect(document.activeElement).toBe(launcher);
   fireEvent.click(launcher);
   expect(screen.getByText('«Термометр» — 22,5 °C.')).toBeTruthy();
+
+  await askAssistant('А на кухне?', '«Термометр» (Кухня) — 22,5 °C.');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'А на кухне?', history: [
+      { role: 'user', content: 'Какая температура?' },
+      { role: 'assistant', content: '«Термометр» — 22,5 °C.' },
+    ] }),
+  }));
+
+  fireEvent.click(screen.getByRole('link', { name: 'Комнаты' }));
+  await screen.findByRole('heading', { name: 'Комнаты' });
+  fireEvent.click(screen.getByRole('link', { name: 'Обзор' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  expect(screen.queryByText('«Термометр» — 22,5 °C.')).toBeNull();
+  await askAssistant('Какая температура?', 'Температура 22,5 °C.');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'Какая температура?' }),
+  }));
+});
+
+it('keeps up to twenty visible messages and sends only the last ten prior messages', async () => {
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  await screen.findByRole('log');
+  const turns = Array.from({ length: 11 }, (_, index) => ({
+    question: `Вопрос ${index + 1}?`,
+    reply: index === 5 ? 'Длинный ответ '.repeat(150) + '.' : `Ответ ${index + 1}.`,
+  }));
+  for (const { question, reply } of turns) await askAssistant(question, reply);
+
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'Вопрос 11?', history: turns.slice(5, 10).flatMap(({ question, reply }) => [
+      { role: 'user', content: question },
+      { role: 'assistant', content: reply.slice(0, 2_000) },
+    ]) }),
+  }));
+  const log = within(screen.getByRole('log'));
+  expect(log.getAllByText('Вы')).toHaveLength(10);
+  expect(log.getAllByText('Ассистент')).toHaveLength(10);
+  expect(log.queryByText('Вопрос 1?')).toBeNull();
+  expect(log.getByText('Вопрос 2?')).toBeTruthy();
 });
 
 it('restores the failed question and still lets the user control the lamp manually', async () => {
@@ -205,7 +249,7 @@ it('restores the failed question and still lets the user control the lamp manual
   const submit = screen.getByRole('button', { name: 'Отправить' });
   fireEvent.change(input, { target: { value: 'Лампа включена?' } });
   fireEvent.click(submit);
-  expect((await screen.findByRole('alert')).textContent).toContain('Ассистент сейчас недоступен');
+  expect((await screen.findByRole('alert')).textContent).toContain('Облачный чат временно недоступен');
   expect(input.value).toBe('Лампа включена?');
 
   send.mockResolvedValueOnce(new Response(null, { status: 202 }));
@@ -217,6 +261,41 @@ it('restores the failed question and still lets the user control the lamp manual
   expect(await screen.findByText('«Лампа» — питание выключено.')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(within(screen.getByRole('log')).getAllByText('Лампа включена?')).toHaveLength(1);
+});
+
+it.each([
+  ['rate limit', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 429 })), 'Подождите немного'],
+  ['invalid provider response', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 502 })), 'не удалось прочитать'],
+  ['unavailable provider', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 503 })), 'ключ OpenRouter'],
+  ['server timeout', () => Promise.resolve(Response.json({ message: 'provider detail' }, { status: 504 })), 'не успел ответить'],
+  ['client timeout', () => Promise.reject(new DOMException('provider detail', 'TimeoutError')), 'не успел ответить'],
+])('retains the preceding exchange and offers a retry after %s', async (_label, fail, notice) => {
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Ассистент' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' });
+  await askAssistant('Какая температура?', 'Температура 22,5 °C.');
+
+  send.mockImplementationOnce(fail);
+  fireEvent.change(input, { target: { value: 'А на кухне?' } });
+  const submit = screen.getByRole('button', { name: 'Отправить' });
+  fireEvent.click(submit);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain(notice);
+  expect(alert.textContent).not.toContain('provider detail');
+  expect(input.value).toBe('А на кухне?');
+  expect(within(screen.getByRole('log')).queryByText('А на кухне?')).toBeNull();
+
+  send.mockResolvedValueOnce(Response.json({ reply: 'На кухне 22,5 °C.' }));
+  fireEvent.click(submit);
+  expect(await screen.findByText('На кухне 22,5 °C.')).toBeTruthy();
+  expect(send.mock.calls[2]?.[1]?.body).toBe(send.mock.calls[1]?.[1]?.body);
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'А на кухне?', history: [
+      { role: 'user', content: 'Какая температура?' },
+      { role: 'assistant', content: 'Температура 22,5 °C.' },
+    ] }),
+  }));
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('opens a full-screen assistant dialog at the mobile breakpoint', async () => {
@@ -232,6 +311,7 @@ it('opens a full-screen assistant dialog at the mobile breakpoint', async () => 
 });
 
 it('requires login and an explicit confirmation before an assistant action is submitted', async () => {
+  const timeouts = vi.spyOn(AbortSignal, 'timeout');
   const sessionToken = 'ab'.repeat(32);
   const operatorKey = 'cd'.repeat(32);
   const proposal = {
@@ -264,18 +344,53 @@ it('requires login and an explicit confirmation before an assistant action is su
   expect(within(card).getByText('Включить «Люстра» (Кухня)')).toBeTruthy();
   expect(send).toHaveBeenCalledTimes(3);
   expect(new Headers(send.mock.calls[2]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
+  expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ message: 'Включи лампу' }));
   expect(lampSwitch().checked).toBe(false);
 
-  send.mockResolvedValueOnce(Response.json({ outcome: 'accepted' }));
-  fireEvent.click(within(card).getByRole('button', { name: 'Подтвердить' }));
-  expect(await screen.findByText('Команда отправлена. Состояние обновится после отчёта устройства.')).toBeTruthy();
+  send.mockResolvedValueOnce(Response.json({ outcome: 'cancelled' }));
+  fireEvent.click(within(card).getByRole('button', { name: 'Отменить' }));
+  expect(await screen.findByText('Действие отменено.')).toBeTruthy();
   expect(send).toHaveBeenLastCalledWith(`/api/assistant/confirmations/${proposal.id}`, expect.objectContaining({
-    method: 'POST', body: JSON.stringify({ decision: 'confirm' }),
+    method: 'POST', body: JSON.stringify({ decision: 'cancel' }),
   }));
   expect(new Headers(send.mock.calls[3]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
   expect(screen.queryByRole('region', { name: 'Подтверждение команды' })).toBeNull();
   expect(lampSwitch().checked).toBe(false);
+
+  await askAssistant('А она сейчас включена?', '«Люстра» (Кухня) — питание выключено.');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'А она сейчас включена?', history: [
+      { role: 'user', content: 'Включи лампу' },
+      { role: 'assistant', content: 'Подтвердите действие. Включить «Люстра» (Кухня).' },
+      { role: 'assistant', content: 'Действие отменено.' },
+    ] }),
+  }));
+
+  const nextProposal = { ...proposal, id: '22345678-1234-4234-8234-123456789abc' };
+  send.mockResolvedValueOnce(Response.json({ reply: 'Проверьте и подтвердите.', proposal: nextProposal }));
+  fireEvent.change(input, { target: { value: 'Включи люстру' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  const currentCard = await screen.findByRole('region', { name: 'Подтверждение команды' });
+  expect(send).toHaveBeenCalledTimes(6);
+
+  send.mockResolvedValueOnce(Response.json({ outcome: 'accepted' }));
+  fireEvent.click(within(currentCard).getByRole('button', { name: 'Подтвердить' }));
+  expect(await screen.findByText('Команда отправлена. Состояние обновится после отчёта устройства.')).toBeTruthy();
+  expect(send).toHaveBeenLastCalledWith(`/api/assistant/confirmations/${nextProposal.id}`, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ decision: 'confirm' }),
+  }));
+  expect(new Headers(send.mock.calls[6]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
+  expect(screen.queryByRole('region', { name: 'Подтверждение команды' })).toBeNull();
+  expect(lampSwitch().checked).toBe(false);
+  expect(timeouts.mock.calls).toEqual([[25_000], [5_000], [25_000], [5_000], [25_000], [25_000], [5_000]]);
 });
+
+async function askAssistant(question: string, reply: string): Promise<void> {
+  send.mockResolvedValueOnce(Response.json({ reply }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение' }), { target: { value: question } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  expect(await screen.findByText(reply)).toBeTruthy();
+}
 
 function renderDashboard() {
   return render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);

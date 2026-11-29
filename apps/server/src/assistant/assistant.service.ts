@@ -1,9 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { AssistantReply, DeviceView } from '@smart-home/shared';
+import type { AssistantHistoryMessage, AssistantReply, DeviceView } from '@smart-home/shared';
 import { DevicesService } from '../devices/devices.service';
 import { HomeSettingsService } from '../home-settings/home-settings.service';
 import { AssistantControlService } from './assistant-control.service';
-import { ASSISTANT_PROVIDER, normalizeAssistantText, type AssistantProvider } from './assistant-provider';
+import { ASSISTANT_PROVIDER, normalizeAssistantText, readLocalStatusQuestion, type AssistantIntent, type AssistantProvider } from './assistant-provider';
 
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const deviceKinds = new Map<string, DeviceView['kind']>([
@@ -15,6 +15,10 @@ const operatorRequired: AssistantReply = {
   reply: 'Для управления войдите как оператор и отправьте команду ещё раз.',
   requiresOperator: true,
 };
+const clarification: AssistantReply = {
+  reply: 'Уточните, что вы хотите узнать или сделать. Для устройства укажите его название или комнату.',
+};
+const noDevice: AssistantReply = { reply: 'Не нашлось подходящего устройства. Проверьте его название или комнату на «Обзоре».' };
 
 @Injectable()
 export class AssistantService {
@@ -25,11 +29,26 @@ export class AssistantService {
     private readonly control: AssistantControlService,
   ) {}
 
-  async reply(message: string, authorization?: string): Promise<AssistantReply> {
-    const intent = await this.provider.interpret(message);
+  async reply(message: string, authorization?: string, history?: readonly AssistantHistoryMessage[]): Promise<AssistantReply> {
+    const local = readLocalStatusQuestion(normalizeAssistantText(message));
+    if (local) {
+      const reply = await this.deviceReply(local);
+      if (reply) return reply;
+    }
+
+    const intent = await this.provider.interpret(message, history);
+    if (intent.kind === 'chat') return { reply: intent.text };
+    if (intent.kind === 'clarification') return clarification;
     if (intent.kind === 'unsupported') {
       return { reply: 'Я могу подсказать температуру и состояние питания. Попробуйте «Какая температура?» или «Лампа включена?».' };
     }
+    if (local && intent.kind === local.kind && intent.query === local.query) return noDevice;
+    return await this.deviceReply(intent, authorization) ?? noDevice;
+  }
+
+  private async deviceReply(
+    intent: Extract<AssistantIntent, { query: string }>, authorization?: string,
+  ): Promise<AssistantReply | undefined> {
     if (intent.kind === 'set-power') {
       if (!this.control.enabled) return { reply: 'Управление через ассистента отключено.' };
       if (!this.control.isOperator(authorization)) return operatorRequired;
@@ -65,7 +84,9 @@ export class AssistantService {
 
     const [match] = matches;
     if (!match) {
-      return { reply: 'Не нашлось подходящего устройства. Проверьте его название или комнату на «Обзоре».' };
+      const namedRoom = roomQuery && rooms.some((room) => matchesRoom(room.name, roomQuery));
+      if (!query || deviceKinds.has(target) || namedRoom) return noDevice;
+      return undefined;
     }
     if (matches.length > 1) {
       return { reply: 'Подходит несколько устройств. Уточните название устройства или добавьте комнату.' };

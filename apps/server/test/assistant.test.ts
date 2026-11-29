@@ -29,7 +29,9 @@ let app: INestApplication;
 let origin: string;
 
 beforeAll(async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, ASSISTANT_OPERATOR_TOKEN: '', ASSISTANT_CONTROL_DEVICE_IDS: '' });
+  jest.replaceProperty(process, 'env', {
+    ...process.env, ASSISTANT_PROVIDER: undefined, ASSISTANT_OPERATOR_TOKEN: '', ASSISTANT_CONTROL_DEVICE_IDS: '',
+  });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
   jest.spyOn(MqttClient.prototype, 'connect').mockReturnThis();
   jest.spyOn(MqttClient.prototype, 'endAsync').mockResolvedValue(undefined);
