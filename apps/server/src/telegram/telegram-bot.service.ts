@@ -1,25 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { GoneException, Injectable, Logger, UnauthorizedException, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
-import type { AssistantActionResult, AssistantHistoryMessage } from '@smart-home/shared';
+import type { AssistantHistoryMessage } from '@smart-home/shared';
 import { AssistantControlService } from '../assistant/assistant-control.service';
-import { AssistantService } from '../assistant/assistant.service';
+import { assistantActionMessages, assistantPowerReportMessage, AssistantService } from '../assistant/assistant.service';
 import { isRecord, TelegramApi, TelegramApiError } from './telegram-api';
 import { TelegramLinkService, type TelegramIdentity } from './telegram-link.service';
 
 const linkRequired = 'Открой «Папсель» → «Telegram» в Smart Home и пришли сюда команду /link с полученным кодом.';
-const outcomeMessages: Record<AssistantActionResult['outcome'], string> = {
-  accepted: 'Команда отправлена. Жду отчёт устройства.',
-  'already-reported': 'Последний отчёт устройства уже показывает нужное состояние.',
-  unavailable: 'Устройство или связь недоступны.',
-  busy: 'Уже выполняется другая команда.',
-  'invalid-device': 'Устройство отсутствует или действие недоступно.',
-  failed: 'Команду отправить не удалось.',
-  cancelled: 'Действие отменено.',
-};
-const reportMessages = {
-  ON: 'Устройство подтвердило включение.',
-  OFF: 'Устройство подтвердило выключение.',
-};
 
 @Injectable()
 export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -168,7 +155,7 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
     const messageId = positiveInteger(callback.message.message_id) ? callback.message.message_id : undefined;
     const show = (text: string) => this.updateConfirmation(identity.chatId, messageId, text, signal, canReply);
     const logUpdateError = () => { this.logger.warn('Telegram confirmation update failed'); };
-    const answer = `${result.device} — ${outcomeMessages[result.outcome]}`;
+    const answer = `${result.device} — ${assistantActionMessages[result.outcome]}`;
     await show(answer).catch(logUpdateError);
     if (!canReply()) return;
     const entry: AssistantHistoryMessage = { role: 'assistant', content: answer };
@@ -176,8 +163,7 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
 
     if (result.outcome === 'accepted') {
       void result.report.then(async (state) => {
-        const status = state === undefined ? 'Устройство не подтвердило переключение.' : reportMessages[state];
-        const text = `${result.device} — ${status}`;
+        const text = `${result.device} — ${assistantPowerReportMessage(state)}`;
         await show(text);
         if (canReply()) {
           link.history = link.history.map((item) => item === entry ? { ...entry, content: text } : item);

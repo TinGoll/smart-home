@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { AssistantHistoryMessage, AssistantReply, DeviceView } from '@smart-home/shared';
+import type { AssistantActionResult, AssistantHistoryMessage, AssistantReply, DeviceView, SwitchState } from '@smart-home/shared';
 import { DevicesService } from '../devices/devices.service';
 import { HomeSettingsService } from '../home-settings/home-settings.service';
 import { AssistantControlService, type AssistantAuthorization } from './assistant-control.service';
@@ -19,6 +19,21 @@ const clarification: AssistantReply = {
   reply: 'Уточни, что хочешь узнать или сделать. Если речь об устройстве, назови его или комнату.',
 };
 const noDevice: AssistantReply = { reply: 'Не нашлось подходящего устройства. Проверь его название или комнату на «Обзоре».' };
+
+export const assistantActionMessages: Record<AssistantActionResult['outcome'], string> = {
+  accepted: 'Команда отправлена. Жду отчёт устройства.',
+  'already-reported': 'Последний отчёт устройства уже показывает нужное состояние.',
+  unavailable: 'Устройство или связь недоступны.',
+  busy: 'Уже выполняется другая команда.',
+  'invalid-device': 'Устройство отсутствует или действие недоступно.',
+  failed: 'Команду отправить не удалось.',
+  cancelled: 'Действие отменено.',
+};
+
+export function assistantPowerReportMessage(state: SwitchState | undefined): string {
+  if (state === undefined) return 'Устройство не подтвердило переключение.';
+  return state === 'ON' ? 'Устройство подтвердило включение.' : 'Устройство подтвердило выключение.';
+}
 
 @Injectable()
 export class AssistantService {
@@ -53,8 +68,8 @@ export class AssistantService {
     intent: Extract<AssistantIntent, { query: string }>, authorization: AssistantAuthorization, linkedFirstName: unknown,
   ): Promise<AssistantReply | undefined> {
     if (intent.kind === 'set-power') {
-      if (!this.control.enabled) return { reply: 'Управление через ассистента отключено.' };
-      if (!this.control.isOperator(authorization)) return operatorRequired;
+      if (!this.control.enabled && !this.control.directControl) return { reply: 'Управление через ассистента отключено.' };
+      if (!this.control.canRequestPower(authorization)) return operatorRequired;
     }
 
     const { rooms, devicePreferences } = await this.homeSettings.read();
@@ -105,7 +120,16 @@ export class AssistantService {
     if (device.availability === 'unknown') return { reply: `${label} — доступность пока неизвестна.` };
 
     if (intent.kind === 'set-power') {
-      const proposal = this.control.propose(authorization, { deviceId: device.id, value: intent.value }, label);
+      const powerAction = { deviceId: device.id, value: intent.value };
+      if (this.control.directControl) {
+        const result = await this.control.dispatchDirectPower(authorization, powerAction);
+        if (!result) return operatorRequired;
+        const status = result.outcome === 'accepted'
+          ? assistantPowerReportMessage(await result.report)
+          : assistantActionMessages[result.outcome];
+        return { reply: `${label} — ${status}` };
+      }
+      const proposal = this.control.propose(authorization, powerAction, label);
       if (!proposal) return operatorRequired;
       const action = proposal.value === 'ON' ? 'Включить' : 'Выключить';
       const address = profileName ? `, ${profileName}` : '';

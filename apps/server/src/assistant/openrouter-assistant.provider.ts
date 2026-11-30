@@ -37,7 +37,8 @@ const systemPrompt = [
   'Свяжи ссылку вроде «а она?» или «а там?» с конкретным устройством или комнатой из диалога. Предыдущие ответы не подтверждают текущее состояние.',
   'Для этих трёх видов передай в query только название или тип устройства и, если задана, комнату через «в» или «на». Примеры: «лампа на кухне», «в гостиной», «Люстра».',
   'Для температуры без названия устройства и комнаты используй пустую строку. Для power и set-power нужен явный или однозначно вытекающий из диалога объект.',
-  'Для set-power используй value=ON или value=OFF, только если последняя реплика действительно просит подготовить действие. Любое переключение требует отдельного подтверждения в интерфейсе.',
+  'Для set-power используй value=ON или value=OFF, только если последняя реплика действительно просит переключить устройство. Команду обрабатывает сервер с учётом настроек управления.',
+  'Просьба помочь, когда в названной комнате темно, может быть косвенной просьбой включить лампу. Например, «В гостиной темно, помоги» — set-power с query «лампа в гостиной» и value=ON. Само замечание о темноте без просьбы не означает команду.',
   'Используй clarification, если требуется уточнить намерение, устройство или команду. Для других действий или фактов об этом доме, включая запрос к нескольким устройствам, используй unsupported.',
 ].join('\n');
 
@@ -199,8 +200,11 @@ function parseIntent(result: unknown): AssistantIntent | undefined {
       && query === null && value === null) {
     return { kind, text: text.trim() };
   }
-  if ((kind === 'clarification' || kind === 'unsupported') && query === null && value === null && text === null) {
-    return { kind };
+  if (query === null && value === null) {
+    if (kind === 'clarification' && (text === null || (typeof text === 'string' && text.length <= maxChatLength))) {
+      return { kind };
+    }
+    if (kind === 'unsupported' && text === null) return { kind };
   }
   if (typeof query === 'string' && query.length <= maxQueryLength && text === null) {
     const normalizedQuery = normalizeAssistantText(query);

@@ -419,7 +419,7 @@ it('requires login and an explicit confirmation before an assistant action is su
   expect(new Headers(send.mock.calls[6]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${sessionToken}`);
   expect(screen.queryByRole('region', { name: 'Подтверждение команды' })).toBeNull();
   expect(lampSwitch().checked).toBe(false);
-  expect(timeouts.mock.calls).toEqual([[25_000], [5_000], [25_000], [5_000], [25_000], [25_000], [5_000]]);
+  expect(timeouts.mock.calls).toEqual([[35_000], [5_000], [35_000], [5_000], [35_000], [35_000], [5_000]]);
 });
 
 it('manages the Telegram link from the assistant with the current operator session', async () => {

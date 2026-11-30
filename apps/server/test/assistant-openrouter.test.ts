@@ -5,7 +5,9 @@ import { NestFactory } from '@nestjs/core';
 import { MqttClient } from 'mqtt';
 import { EventEmitter, once } from 'node:events';
 import { AppModule } from '../src/app.module';
+import { AssistantService } from '../src/assistant/assistant.service';
 import * as config from '../src/config';
+import { DevicesService } from '../src/devices/devices.service';
 import { HomeSettingsService } from '../src/home-settings/home-settings.service';
 
 const providerKey = 'test-openrouter-key';
@@ -33,6 +35,7 @@ beforeEach(async () => {
     OPENROUTER_API_KEY: providerKey,
     ASSISTANT_OPERATOR_TOKEN: operatorKey,
     ASSISTANT_CONTROL_DEVICE_IDS: lampId,
+    ASSISTANT_DIRECT_CONTROL: undefined,
     ASSISTANT_OPERATOR_NAME: 'Алексей',
   });
   jest.spyOn(config, 'readSqlitePath').mockReturnValue(':memory:');
@@ -40,7 +43,10 @@ beforeEach(async () => {
   jest.spyOn(MqttClient.prototype, 'endAsync').mockResolvedValue(undefined);
   jest.spyOn(MqttClient.prototype, 'subscribeAsync').mockResolvedValue([]);
   jest.spyOn(MqttClient.prototype, 'publishAsync').mockImplementation(published);
+  await startApp();
+});
 
+async function startApp(): Promise<void> {
   app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
   await app.listen(0, '127.0.0.1');
   origin = await app.getUrl();
@@ -66,7 +72,14 @@ beforeEach(async () => {
   const kitchen = await settings.createRoom('Кухня');
   await settings.saveDevicePreferences(lampId, { roomId: kitchen.id, displayName: 'Люстра' });
   await settings.saveDevicePreferences(sensorId, { roomId: kitchen.id, displayName: 'Термометр' });
-});
+}
+
+async function startDirectControl(): Promise<void> {
+  await app.close();
+  process.env.ASSISTANT_DIRECT_CONTROL = 'true';
+  delete process.env.ASSISTANT_OPERATOR_TOKEN;
+  await startApp();
+}
 
 afterEach(async () => {
   try {
@@ -163,6 +176,96 @@ it('keeps general temperature and conversational questions on the cloud route', 
   expect(await ask({ message: 'Включи воображение' })).toEqual({ reply: 'Давайте придумаем историю.' });
   expect(providerFetch).toHaveBeenCalledTimes(2);
   expect(published).not.toHaveBeenCalled();
+});
+
+it('returns a clarification when OpenRouter includes text with a request to help with the light', async () => {
+  providerFetch.mockImplementation(async () => classification({
+    kind: 'clarification', text: 'Хочешь, чтобы я включил свет в холле?',
+  }));
+
+  const message = 'Хорошо, что то темно мне в холле, помоги плз';
+  expect(await ask({ message })).toEqual({ reply: expect.stringContaining('Уточни') });
+  expect(providerFetch).toHaveBeenCalledTimes(1);
+  expect(published).not.toHaveBeenCalled();
+});
+
+it('prepares a hall light command from a request for help only after operator login', async () => {
+  const settings = app.get(HomeSettingsService);
+  const hall = await settings.createRoom('Холл');
+  await settings.saveDevicePreferences(lampId, { roomId: hall.id, displayName: 'Люстра' });
+  providerFetch.mockImplementation(async () => classification({
+    kind: 'set-power', query: 'лампа в холле', value: 'ON',
+  }));
+
+  const message = 'Хорошо, что то темно мне в холле, помоги плз';
+  expect(await ask({ message })).toEqual({ reply: expect.any(String), requiresOperator: true });
+  const token = await login();
+  expect(await ask({ message }, token)).toMatchObject({
+    proposal: { device: '«Люстра» (Холл)', value: 'ON' },
+  });
+  expect(published).not.toHaveBeenCalled();
+});
+
+it('reports direct power changes from the device without an operator key or confirmation', async () => {
+  await startDirectControl();
+  const on = { kind: 'set-power', query: 'Люстра', value: 'ON' };
+  providerFetch.mockImplementation(async () => classification(on));
+
+  const message = 'Включи Люстру';
+  expect(await app.get(AssistantService).reply(message, Symbol())).toMatchObject({ requiresOperator: true });
+  expect(published).not.toHaveBeenCalled();
+
+  const events = new EventEmitter();
+  const sent = once(events, 'sent');
+  published.mockImplementationOnce(async () => {
+    events.emit('sent');
+    return undefined;
+  });
+  const response = ask({ message });
+  await sent;
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledWith(`${lampTopic}/set`, '{"state":"ON"}', { qos: 0, retain: false });
+  expect(await ask({ message: 'Люстра включена?' })).toEqual({ reply: '«Люстра» (Кухня) — питание выключено.' });
+  report(lampTopic, { state: 'ON' });
+  expect(await response).toEqual({ reply: '«Люстра» (Кухня) — Устройство подтвердило включение.' });
+  expect(await ask({ message })).toEqual({ reply: expect.stringContaining('уже показывает нужное состояние') });
+
+  providerFetch.mockResolvedValueOnce(classification({ ...on, value: 'OFF' }));
+  published.mockImplementationOnce(async () => {
+    report(lampTopic, { state: 'OFF' });
+    return undefined;
+  });
+  expect(await ask({ message: 'Выключи Люстру' })).toEqual({ reply: '«Люстра» (Кухня) — Устройство подтвердило выключение.' });
+
+  providerFetch.mockResolvedValueOnce(classification({ ...on, query: 'other_lamp' }));
+  expect(await ask({ message: 'Включи other_lamp' })).toEqual({ reply: expect.stringContaining('управление этим устройством через ассистента недоступно') });
+  report(`${lampTopic}/availability`, { state: 'offline' });
+  expect(await ask({ message })).toEqual({ reply: expect.stringContaining('устройство не в сети') });
+  expect(published).toHaveBeenCalledTimes(2);
+});
+
+it('returns an unconfirmed result when a direct command never receives the requested state', async () => {
+  await startDirectControl();
+  providerFetch.mockResolvedValueOnce(classification({ kind: 'set-power', query: 'Люстра', value: 'ON' }));
+  const events = new EventEmitter();
+  const sent = once(events, 'sent');
+  published.mockImplementationOnce(async () => {
+    events.emit('sent');
+    return undefined;
+  });
+  const start = Date.now();
+  using clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+
+  const response = ask({ message: 'Включи Люстру' });
+  await sent;
+  report(lampTopic, { state: 'OFF' });
+  const devices = app.get(DevicesService);
+  clock.mockReturnValue(start + 9_999);
+  expect(devices.get(lampId).pendingCommand?.value).toBe('ON');
+  clock.mockReturnValue(start + 10_000);
+  expect(devices.get(lampId).pendingCommand).toBeNull();
+  expect(await response).toEqual({ reply: '«Люстра» (Кухня) — Устройство не подтвердило переключение.' });
+  expect(published).toHaveBeenCalledTimes(1);
 });
 
 it('limits model-suggested writes to authorized, allowlisted, explicitly confirmed actions', async () => {

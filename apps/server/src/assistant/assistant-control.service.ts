@@ -34,17 +34,25 @@ export class AssistantControlService {
   private readonly operatorToken: Buffer | undefined;
   private readonly webProfileName: string | undefined;
   private readonly allowedDevices: ReadonlySet<string>;
+  readonly directControl: boolean;
 
   constructor(private readonly devices: DevicesService) {
     const token = process.env.ASSISTANT_OPERATOR_TOKEN;
     this.webProfileName = readProfileName(process.env.ASSISTANT_OPERATOR_NAME);
     const deviceList = process.env.ASSISTANT_CONTROL_DEVICE_IDS;
     const ids = deviceList?.split(',').map((id) => id.trim().toLowerCase()) ?? [];
-    this.allowedDevices = new Set(ids);
-    if (isOperatorToken(token) && ids.length > 0 && ids.length <= maxAllowedDevices && ids.every(isDeviceId)) {
+    const validDeviceList = ids.length > 0 && ids.length <= maxAllowedDevices && ids.every(isDeviceId);
+    this.allowedDevices = new Set(validDeviceList ? ids : []);
+    const directControl = process.env.ASSISTANT_DIRECT_CONTROL;
+    const logger = new Logger(AssistantControlService.name);
+    if (directControl !== undefined && directControl !== 'true' && directControl !== 'false') {
+      logger.warn('ASSISTANT_DIRECT_CONTROL must be true or false. Direct assistant control is disabled.');
+    }
+    this.directControl = directControl === 'true' && validDeviceList;
+    if (isOperatorToken(token) && validDeviceList) {
       this.operatorToken = Buffer.from(token, 'hex');
-    } else if (token || deviceList) {
-      new Logger(AssistantControlService.name).warn('Assistant control disabled because its configuration is invalid');
+    } else if (token || (!this.directControl && (deviceList || directControl === 'true'))) {
+      logger.warn('Operator access or assistant control is disabled because its configuration is invalid');
     }
   }
 
@@ -93,6 +101,10 @@ export class AssistantControlService {
     return this.findSession(authorization) !== undefined;
   }
 
+  canRequestPower(authorization: AssistantAuthorization): boolean {
+    return (this.directControl && typeof authorization !== 'symbol') || this.isOperator(authorization);
+  }
+
   profileName(authorization: AssistantAuthorization, linkedFirstName?: unknown): string | undefined {
     if (!this.findSession(authorization)) return;
     return typeof authorization === 'symbol' ? readProfileName(linkedFirstName) : this.webProfileName;
@@ -106,6 +118,11 @@ export class AssistantControlService {
 
   allowsDevice(id: string): boolean {
     return this.allowedDevices.has(id);
+  }
+
+  async dispatchDirectPower(authorization: AssistantAuthorization, action: DevicePowerAction): Promise<PowerActionDispatch | undefined> {
+    if (!this.directControl || !this.canRequestPower(authorization)) return;
+    return this.dispatchAllowedPower(action);
   }
 
   propose(authorization: AssistantAuthorization, action: DevicePowerAction, label: string): AssistantPowerProposal | undefined {
@@ -135,10 +152,13 @@ export class AssistantControlService {
     if (pending.expiresAt <= Date.now()) throw new GoneException('Confirmation unavailable');
     if (decision === 'cancel') return { device: pending.device, outcome: 'cancelled' };
 
-    const { action } = pending;
+    return { device: pending.device, ...await this.dispatchAllowedPower(pending.action) };
+  }
+
+  private async dispatchAllowedPower(action: DevicePowerAction): Promise<PowerActionDispatch> {
     const device = this.devices.snapshot().devices.find(({ id: deviceId }) => deviceId === action.deviceId);
-    if (!device || !this.canControl(device, action.value)) return { device: pending.device, outcome: 'invalid-device' };
-    return { device: pending.device, ...await this.devices.dispatchPowerActionWithReport(action) };
+    if (!device || !this.canControl(device, action.value)) return { outcome: 'invalid-device' };
+    return this.devices.dispatchPowerActionWithReport(action);
   }
 
   private findSession(authorization: AssistantAuthorization): OperatorSession | undefined {

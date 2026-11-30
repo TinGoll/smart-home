@@ -11,7 +11,7 @@ class AssistantMessageError extends Error {
 }
 
 export async function sendAssistantMessage(message: AssistantMessage, sessionToken?: string): Promise<AssistantReply> {
-  const response = await requestAssistant('messages', 'POST', message, sessionToken, 25_000);
+  const response = await requestAssistant('messages', 'POST', message, sessionToken, 35_000);
   if (!response.ok) throw new AssistantMessageError(response.status);
 
   const data: unknown = await response.json();
