@@ -177,6 +177,8 @@ export interface AssistantMessage {
 export interface AssistantReply {
   reply: string;
   requiresOperator?: true;
+  excludeFromHistory?: true;
+  usedSavedPreferences?: true;
   proposal?: AssistantPowerProposal;
 }
 

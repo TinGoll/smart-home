@@ -7,13 +7,15 @@ export type AssistantReading = { kind: 'temperature' | 'power'; query: string };
 export type AssistantIntent =
   | AssistantReading
   | { kind: 'set-power'; query: string; value: SwitchState }
-  | { kind: 'chat'; text: string }
+  | { kind: 'chat'; text: string; remember?: string }
   | { kind: 'clarification' }
   | { kind: 'unsupported' };
 
 export interface AssistantProvider {
+  readonly includeSavedPreferences?: boolean;
   interpret(
     message: string, history?: readonly AssistantHistoryMessage[], profileName?: string,
+    preferences?: readonly string[], allowAutomaticMemory?: boolean,
   ): AssistantIntent | Promise<AssistantIntent>;
 }
 

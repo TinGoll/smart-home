@@ -17,11 +17,16 @@ export async function sendAssistantMessage(message: AssistantMessage, sessionTok
   const data: unknown = await response.json();
   if (!isRecord(data) || typeof data.reply !== 'string' || !data.reply.trim()
       || (data.requiresOperator !== undefined && data.requiresOperator !== true)
+      || (data.excludeFromHistory !== undefined && data.excludeFromHistory !== true)
+      || (data.usedSavedPreferences !== undefined && data.usedSavedPreferences !== true)
       || (data.proposal !== undefined && !isProposal(data.proposal))
       || (data.requiresOperator && data.proposal)) {
     throw new Error('Invalid assistant reply');
   }
-  return { reply: data.reply, requiresOperator: data.requiresOperator, proposal: data.proposal };
+  return {
+    reply: data.reply, requiresOperator: data.requiresOperator,
+    excludeFromHistory: data.excludeFromHistory, usedSavedPreferences: data.usedSavedPreferences, proposal: data.proposal,
+  };
 }
 
 export function getAssistantMessageError(error: unknown): string {

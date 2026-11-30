@@ -180,7 +180,7 @@ it('keeps general temperature and conversational questions on the cloud route', 
 
 it('returns a clarification when OpenRouter includes text with a request to help with the light', async () => {
   providerFetch.mockImplementation(async () => classification({
-    kind: 'clarification', text: 'Хочешь, чтобы я включил свет в холле?',
+    kind: 'clarification', text: 'Хочешь, чтобы я включил свет в холле?', remember: null,
   }));
 
   const message = 'Хорошо, что то темно мне в холле, помоги плз';
@@ -194,7 +194,7 @@ it('prepares a hall light command from a request for help only after operator lo
   const hall = await settings.createRoom('Холл');
   await settings.saveDevicePreferences(lampId, { roomId: hall.id, displayName: 'Люстра' });
   providerFetch.mockImplementation(async () => classification({
-    kind: 'set-power', query: 'лампа в холле', value: 'ON',
+    kind: 'set-power', query: 'лампа в холле', value: 'ON', remember: null,
   }));
 
   const message = 'Хорошо, что то темно мне в холле, помоги плз';
@@ -208,9 +208,11 @@ it('prepares a hall light command from a request for help only after operator lo
 
 it('reports direct power changes from the device without an operator key or confirmation', async () => {
   await startDirectControl();
-  const on = { kind: 'set-power', query: 'Люстра', value: 'ON' };
+  const on = { kind: 'set-power', query: 'Люстра', value: 'ON', remember: null };
   providerFetch.mockImplementation(async () => classification(on));
 
+  expect(await ask({ message: 'Что я люблю поесть?' })).toMatchObject({ requiresOperator: true });
+  expect(providerFetch).not.toHaveBeenCalled();
   const message = 'Включи Люстру';
   expect(await app.get(AssistantService).reply(message, Symbol())).toMatchObject({ requiresOperator: true });
   expect(published).not.toHaveBeenCalled();

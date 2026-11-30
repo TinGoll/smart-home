@@ -19,16 +19,26 @@ import {
 import { AssistantTelegramSettings } from './AssistantTelegramSettings';
 import styles from './assistant-panel.module.css';
 
-interface Message {
+interface SessionScoped {
+  memorySession?: string;
+}
+
+interface Message extends SessionScoped {
   id: number;
   role: AssistantHistoryMessage['role'];
   text: string;
   failure?: string;
 }
 
-interface FailedTurn {
+type HistoryMessage = AssistantHistoryMessage & SessionScoped;
+
+interface ConversationRequest extends AssistantMessage {
+  history?: HistoryMessage[];
+}
+
+interface FailedTurn extends SessionScoped {
   messageId: number;
-  request: AssistantMessage;
+  request: ConversationRequest;
 }
 
 const maxMessages = 20;
@@ -40,7 +50,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down('md'));
   const [messages, setMessages] = useState<Message[]>([]);
-  const [history, setHistory] = useState<AssistantHistoryMessage[]>([]);
+  const [history, setHistory] = useState<HistoryMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [messagePending, setMessagePending] = useState(false);
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
@@ -53,6 +63,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const nextMessageId = useRef(0);
   const log = useRef<HTMLDivElement>(null);
   const loginRequired = showLogin || (telegramOpen && !session);
+  const sessionToken = session?.token;
+  const visibleMessages = entriesForSession(messages, sessionToken);
+  const availableHistory = entriesForSession(history, sessionToken);
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -61,6 +74,14 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => {
     if (!session) setProposal(null);
   }, [session]);
+
+  useEffect(() => {
+    if (visibleMessages !== messages) setMessages((current) => entriesForSession(current, sessionToken));
+    if (availableHistory !== history) setHistory((current) => entriesForSession(current, sessionToken));
+    if (failedTurn?.memorySession && failedTurn.memorySession !== sessionToken) {
+      setFailedTurn((current) => current?.memorySession && current.memorySession !== sessionToken ? null : current);
+    }
+  }, [visibleMessages, messages, availableHistory, history, failedTurn, sessionToken]);
 
   const expireTelegramSession = useCallback(() => {
     setSession((current) => current === session ? null : current);
@@ -80,11 +101,12 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     const question: Message = { id: nextMessageId.current++, role: 'user', text };
     setMessages((current) => current.concat(question).slice(-maxMessages));
     setDraft('');
-    void send(question.id, history.length ? { message: text, history } : { message: text });
+    void send(question.id, { message: text, history: availableHistory });
   }
 
   function retry() {
     if (!failedTurn || messagePending || controlPending || loginRequired) return;
+    if (failedTurn.memorySession && failedTurn.memorySession !== sessionToken) return;
     const { messageId, request } = failedTurn;
     log.current?.focus({ preventScroll: true });
     setMessages((current) => current.map((message) => message.id === messageId
@@ -93,29 +115,38 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     void send(messageId, request);
   }
 
-  async function send(messageId: number, request: AssistantMessage) {
+  async function send(messageId: number, request: ConversationRequest) {
+    const prior = entriesForSession(request.history ?? [], sessionToken);
+    const payload: AssistantMessage = { message: request.message };
+    if (prior.length) payload.history = prior.map(({ role, content }) => ({ role, content }));
+    const historySession = prior.some(({ memorySession }) => memorySession !== undefined) ? sessionToken : undefined;
+    if (historySession) scopeQuestion(messageId, historySession);
+
     setMessagePending(true);
     setFailedTurn(null);
     setError('');
     try {
-      const reply = await sendAssistantMessage(request, session?.token);
-      appendReply(reply.reply);
+      const reply = await sendAssistantMessage(payload, sessionToken);
+      const memorySession = !reply.requiresOperator && (reply.excludeFromHistory || reply.usedSavedPreferences || historySession)
+        ? sessionToken : undefined;
+      if (memorySession && !historySession) scopeQuestion(messageId, memorySession);
+      appendReply(reply.reply, memorySession);
       if (reply.proposal) setProposal(reply.proposal);
       if (reply.requiresOperator) {
         setSession((current) => current === session ? null : current);
         setProposal(null);
         setShowLogin(true);
-        setDraft((current) => current || request.message);
-      } else {
+        if (!historySession) setDraft((current) => current || request.message);
+      } else if (!reply.excludeFromHistory) {
         appendHistory(
-          { role: 'user', content: request.message },
-          { role: 'assistant', content: reply.reply.trim().slice(0, maxAssistantHistoryLength) },
+          { role: 'user', content: request.message, memorySession },
+          { role: 'assistant', content: reply.reply.trim().slice(0, maxAssistantHistoryLength), memorySession },
         );
       }
     } catch (error) {
       const failure = getAssistantMessageError(error);
       setMessages((current) => current.map((message) => message.id === messageId ? { ...message, failure } : message));
-      setFailedTurn({ messageId, request });
+      setFailedTurn({ messageId, request: { message: request.message, history: prior }, memorySession: historySession });
     } finally {
       setMessagePending(false);
     }
@@ -169,12 +200,16 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
     }
   }
 
-  function appendReply(text: string) {
-    const answer: Message = { id: nextMessageId.current++, role: 'assistant', text };
+  function appendReply(text: string, memorySession?: string) {
+    const answer: Message = { id: nextMessageId.current++, role: 'assistant', text, memorySession };
     setMessages((current) => current.concat(answer).slice(-maxMessages));
   }
 
-  function appendHistory(...entries: AssistantHistoryMessage[]) {
+  function scopeQuestion(messageId: number, memorySession: string) {
+    setMessages((current) => current.map((message) => message.id === messageId ? { ...message, memorySession } : message));
+  }
+
+  function appendHistory(...entries: HistoryMessage[]) {
     setHistory((current) => current.concat(entries).slice(-maxHistoryMessages));
   }
 
@@ -208,15 +243,15 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   ) : (
     <>
       <div ref={log} role="log" aria-label="Диалог" className={styles.log} tabIndex={0}>
-        {messages.length === 0 && (
+        {visibleMessages.length === 0 && (
           <Typography color="text.secondary" variant="body2">
             Спроси «Какая температура?» или «Лампа включена?».
           </Typography>
         )}
-        {messages.map(({ id, role, text, failure }) => (
+        {visibleMessages.map(({ id, role, text, failure }) => (
           <div key={id} data-role={role} className={styles.message}>
             <Typography color="text.secondary" variant="caption">{role === 'user' ? 'Ты' : 'Папсель'}</Typography>
-            <Typography variant="body2">{text}</Typography>
+            <Typography className={styles.messageText} variant="body2">{text}</Typography>
             {failure && (
               <div className={styles.retry}>
                 <Typography role={failedTurn?.messageId === id ? 'alert' : undefined} color="error" variant="body2">
@@ -302,4 +337,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       {chat}
     </Paper>
   );
+}
+
+function entriesForSession<Entry extends SessionScoped>(entries: Entry[], sessionToken?: string): Entry[] {
+  const belongsToSession = ({ memorySession }: SessionScoped) => !memorySession || memorySession === sessionToken;
+  return entries.every(belongsToSession) ? entries : entries.filter(belongsToSession);
 }

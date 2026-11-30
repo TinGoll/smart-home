@@ -59,6 +59,7 @@ export function AssistantTelegramSettings({ token, onSessionExpired }: {
       {!status && pending && <Typography role="status" variant="body2">Проверяем привязку…</Typography>}
       {status?.linked && <Typography variant="body2">Telegram-аккаунт привязан.</Typography>}
       {status && !status.enabled && <Typography variant="body2">Интеграция Telegram отключена на сервере.</Typography>}
+      {status?.enabled && <Typography variant="body2">Привязанный аккаунт получает доступ к общей памяти оператора.</Typography>}
       {status?.enabled && !status.linked && !code && (
         <Typography variant="body2">Получите одноразовый код для личного чата со своим ботом.</Typography>
       )}

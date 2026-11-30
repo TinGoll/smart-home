@@ -334,6 +334,77 @@ it('keeps a twice-failed question visible and leaves it out of later conversatio
   expect(log.queryByRole('button', { name: 'Повторить' })).toBeNull();
 });
 
+it('shows local memory turns and keeps them out of subsequent web chat requests', async () => {
+  const token = 'ab'.repeat(32);
+  sessionStorage.setItem('smart-home.operator-session', JSON.stringify({ token, expiresAt: '2030-01-01T10:15:00.000Z' }));
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
+  const question = 'Что ты обо мне помнишь?';
+  const memoryReply = 'Память Папселя.\n№1 — Мягкий свет\n№2 — Чай без сахара';
+  await askAssistant('Предложи занятие', 'Можно почитать.');
+
+  send.mockResolvedValueOnce(Response.json({ reply: memoryReply, excludeFromHistory: true }));
+  fireEvent.change(input, { target: { value: question } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  const log = within(screen.getByRole('log'));
+  expect(await log.findByText((_text, element) => element?.textContent === memoryReply)).toBeTruthy();
+  expect(log.getByText(question)).toBeTruthy();
+
+  await askAssistant('А что ещё?', 'Можно порисовать.');
+  expect(send).toHaveBeenLastCalledWith('/api/assistant/messages', expect.objectContaining({
+    body: JSON.stringify({ message: 'А что ещё?', history: [
+      { role: 'user', content: 'Предложи занятие' },
+      { role: 'assistant', content: 'Можно почитать.' },
+    ] }),
+  }));
+  expect(new Headers(send.mock.lastCall?.[1]?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
+  expect(await log.findByText('Сессия оператора завершена.')).toBeTruthy();
+  expect(log.queryByText((_text, element) => element?.textContent === memoryReply)).toBeNull();
+  expect(log.queryByText(question)).toBeNull();
+  expect(log.getByText('Можно почитать.')).toBeTruthy();
+});
+
+it('keeps cloud preferences and dependent turns within the current operator session', async () => {
+  const token = 'ab'.repeat(32);
+  sessionStorage.setItem('smart-home.operator-session', JSON.stringify({ token, expiresAt: '2030-01-01T10:15:00.000Z' }));
+  renderDashboard();
+  fireEvent.click(screen.getByRole('button', { name: 'Папсель' }));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Сообщение' }, { timeout: 4_000 });
+  const log = within(screen.getByRole('log'));
+  const privateReply = 'Ты любишь мягкий свет.';
+  const dependentReply = 'Он подходит для отдыха.';
+  await askAssistant('Предложи занятие', 'Можно почитать.');
+  await askAssistant('Какой свет выбрать?', privateReply, true);
+  await askAssistant('Почему такой?', dependentReply);
+  expect(send.mock.lastCall?.[1]?.body).toEqual(JSON.stringify({ message: 'Почему такой?', history: [
+    { role: 'user', content: 'Предложи занятие' }, { role: 'assistant', content: 'Можно почитать.' },
+    { role: 'user', content: 'Какой свет выбрать?' }, { role: 'assistant', content: privateReply },
+  ] }));
+
+  send.mockResolvedValueOnce(new Response(null, { status: 502 }));
+  fireEvent.change(input, { target: { value: 'А где такой свет?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+  expect(await log.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+  expect(send.mock.lastCall?.[1]?.body).toContain(dependentReply);
+
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
+  expect(await log.findByText('Сессия оператора завершена.')).toBeTruthy();
+  expect(log.queryByText(privateReply)).toBeNull();
+  expect(log.queryByText(dependentReply)).toBeNull();
+  expect(log.queryByRole('button', { name: 'Повторить' })).toBeNull();
+
+  await askAssistant('О чём мы говорили?', 'О занятиях.');
+  expect(new Headers(send.mock.lastCall?.[1]?.headers).has('Authorization')).toBe(false);
+  expect(send.mock.lastCall?.[1]?.body).toEqual(JSON.stringify({ message: 'О чём мы говорили?', history: [
+    { role: 'user', content: 'Предложи занятие' }, { role: 'assistant', content: 'Можно почитать.' },
+  ] }));
+});
+
 it('opens a full-screen assistant dialog at the mobile breakpoint', async () => {
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
     media: query, matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -437,6 +508,7 @@ it('manages the Telegram link from the assistant with the current operator sessi
   fireEvent.change(screen.getByLabelText('Ключ оператора'), { target: { value: operatorKey } });
   fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
   const issue = await screen.findByRole('button', { name: 'Получить код' });
+  expect(screen.getByText('Привязанный аккаунт получает доступ к общей памяти оператора.')).toBeTruthy();
   expect(send).toHaveBeenLastCalledWith('/api/assistant/telegram', expect.objectContaining({ method: 'GET' }));
 
   send.mockResolvedValueOnce(Response.json({ code, expiresAt }));
@@ -561,8 +633,8 @@ it('keeps a shortcut on its device through login, reports, logout and session re
   expect(off.disabled).toBe(true);
 });
 
-async function askAssistant(question: string, reply: string): Promise<void> {
-  send.mockResolvedValueOnce(Response.json({ reply }));
+async function askAssistant(question: string, reply: string, usedSavedPreferences?: true): Promise<void> {
+  send.mockResolvedValueOnce(Response.json({ reply, usedSavedPreferences }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение' }), { target: { value: question } });
   fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
   expect(await screen.findByText(reply)).toBeTruthy();

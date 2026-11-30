@@ -1,6 +1,8 @@
 import { Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { readSqlitePath } from '../config';
+import { assistantMemoryEntity } from '../assistant/assistant-memory.entity';
+import { CreateAssistantMemory1795824000006 } from '../assistant/migrations/1795824000006-create-assistant-memory';
 import { automationEntity, automationRunEntity } from '../automations/automations.entities';
 import { CreateAutomations1795824000002 } from '../automations/migrations/1795824000002-create-automations';
 import { dashboardPreferencesEntity, devicePreferencesEntity, roomEntity } from '../home-settings/home-settings.entities';
@@ -34,12 +36,12 @@ class DatabaseShutdown implements OnApplicationShutdown {
         timeout: 1_000,
         entities: [
           roomEntity, devicePreferencesEntity, dashboardPreferencesEntity, automationEntity, automationRunEntity, sceneEntity,
-          temperatureSampleEntity, telegramLinkEntity,
+          temperatureSampleEntity, telegramLinkEntity, assistantMemoryEntity,
         ],
         migrations: [
           CreateHomeSettings1795824000000, PruneRoomAssignments1795824000001, CreateAutomations1795824000002,
           CreateScenes1795824000003,
-          CreateTemperatureSamples1795824000004, CreateTelegramLink1795824000005,
+          CreateTemperatureSamples1795824000004, CreateTelegramLink1795824000005, CreateAssistantMemory1795824000006,
         ],
         migrationsRun: true,
         synchronize: false,

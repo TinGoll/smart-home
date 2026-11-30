@@ -3,6 +3,8 @@ import type { AssistantActionResult, AssistantHistoryMessage, AssistantReply, De
 import { DevicesService } from '../devices/devices.service';
 import { HomeSettingsService } from '../home-settings/home-settings.service';
 import { AssistantControlService, type AssistantAuthorization } from './assistant-control.service';
+import { isCloudHistoryEntry, memoryReplyPrefix, readMemoryCommand } from './assistant-memory-command';
+import { AssistantMemoryService } from './assistant-memory.service';
 import { ASSISTANT_PROVIDER, normalizeAssistantText, readLocalStatusQuestion, type AssistantIntent, type AssistantProvider } from './assistant-provider';
 
 const temperatureFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -42,20 +44,43 @@ export class AssistantService {
     private readonly devices: DevicesService,
     private readonly homeSettings: HomeSettingsService,
     private readonly control: AssistantControlService,
+    private readonly memory: AssistantMemoryService,
   ) {}
 
   async reply(
     message: string, authorization?: AssistantAuthorization, history?: readonly AssistantHistoryMessage[],
     linkedFirstName?: unknown,
   ): Promise<AssistantReply> {
+    const memoryCommand = readMemoryCommand(message);
+    if (memoryCommand) {
+      const reply = this.control.isOperator(authorization) ? await this.memory.reply(memoryCommand) : undefined;
+      return reply !== undefined && this.control.isOperator(authorization)
+        ? { reply: memoryCommand.kind === 'recall-likes' ? reply : memoryReplyPrefix + reply, excludeFromHistory: true }
+        : { ...operatorRequired, reply: memoryReplyPrefix + operatorRequired.reply, excludeFromHistory: true };
+    }
+
     const local = readLocalStatusQuestion(normalizeAssistantText(message));
     if (local) {
       const reply = await this.deviceReply(local, authorization, linkedFirstName);
       if (reply) return reply;
     }
 
-    const intent = await this.provider.interpret(message, history, this.control.profileName(authorization, linkedFirstName));
-    if (intent.kind === 'chat') return { reply: intent.text };
+    const wasOperator = this.control.isOperator(authorization);
+    const preferences = this.provider.includeSavedPreferences && wasOperator
+      ? await this.memory.preferencesFor(message) : undefined;
+    const allowAutomaticMemory = wasOperator && this.control.isOperator(authorization);
+    const allowedPreferences = allowAutomaticMemory && preferences?.length ? preferences : undefined;
+    const intent = await this.provider.interpret(
+      message, history?.filter(isCloudHistoryEntry), this.control.profileName(authorization, linkedFirstName), allowedPreferences,
+      allowAutomaticMemory,
+    );
+    if (intent.kind === 'chat') {
+      if (allowAutomaticMemory && intent.remember && this.control.isOperator(authorization)) {
+        await this.memory.rememberFromConversation(message, intent.remember, () => this.control.isOperator(authorization));
+      }
+      if (!allowedPreferences) return { reply: intent.text };
+      return this.control.isOperator(authorization) ? { reply: intent.text, usedSavedPreferences: true } : operatorRequired;
+    }
     if (intent.kind === 'clarification') return clarification;
     if (intent.kind === 'unsupported') {
       return { reply: 'Спроси про температуру или питание. Тут у меня хотя бы есть показания.' };

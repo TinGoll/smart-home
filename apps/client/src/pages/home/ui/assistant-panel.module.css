@@ -41,6 +41,10 @@
   background: #1e3535;
 }
 
+.messageText {
+  white-space: pre-wrap;
+}
+
 .retry {
   display: flex;
   flex-wrap: wrap;

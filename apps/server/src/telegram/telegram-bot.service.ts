@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { GoneException, Injectable, Logger, UnauthorizedException, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
-import type { AssistantHistoryMessage } from '@smart-home/shared';
+import type { AssistantHistoryMessage, AssistantReply } from '@smart-home/shared';
 import { AssistantControlService } from '../assistant/assistant-control.service';
 import { assistantActionMessages, assistantPowerReportMessage, AssistantService } from '../assistant/assistant.service';
 import { isRecord, TelegramApi, TelegramApiError } from './telegram-api';
@@ -68,7 +68,7 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
       const linked = code ? await this.links.exchange(code, identity) : false;
       if (signal.aborted) return;
       await this.telegram.sendMessage(chatId, linked
-        ? 'Telegram привязан. Я Папсель. Спроси про лампу или температуру.'
+        ? 'Telegram привязан. Я Папсель. Теперь тебе доступна общая память оператора. Спроси «Что ты обо мне помнишь?».'
         : 'Код не подошёл. Проверь привязку или получи новый код в Smart Home.', signal);
       return;
     }
@@ -88,9 +88,9 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
     const firstName = isRecord(message.from) ? message.from.first_name : undefined;
     const [waitingMessageId, reply] = await Promise.all([
       this.telegram.sendWaitingMessage(chatId, signal).catch(() => undefined),
-      this.assistant.reply(text, link.operator, link.history, firstName).catch(() => ({
+      this.assistant.reply(text, link.operator, link.history, firstName).catch((): AssistantReply => ({
         reply: 'Папсель сейчас недоступен. Попробуй ещё раз или открой Smart Home.',
-        proposal: undefined,
+        excludeFromHistory: true,
       })),
     ]);
     const { proposal } = reply;
@@ -112,7 +112,7 @@ export class TelegramBotService implements OnApplicationBootstrap, OnModuleDestr
     }
     if (!canReply()) return;
     if (!edited) await this.telegram.sendMessage(chatId, answer, signal, buttons);
-    if (this.links.find(identity) !== link) return;
+    if (reply.excludeFromHistory || this.links.find(identity) !== link) return;
     link.history = link.history.concat(
       { role: 'user', content: text },
       { role: 'assistant', content: answer.slice(0, 2_000) },

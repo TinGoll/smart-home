@@ -6,6 +6,7 @@ import { NestFactory } from '@nestjs/core';
 import type { AssistantReply } from '@smart-home/shared';
 import { MqttClient } from 'mqtt';
 import { AppModule } from '../src/app.module';
+import { ASSISTANT_PROVIDER, type AssistantProvider } from '../src/assistant/assistant-provider';
 import { AssistantService } from '../src/assistant/assistant.service';
 import * as config from '../src/config';
 import { DevicesService } from '../src/devices/devices.service';
@@ -326,6 +327,64 @@ it('revokes pending confirmations and suppresses an in-flight response to the ol
   await callback(stale);
   expect(send.mock.lastCall?.[1]).toContain('Подтверждение недоступно');
   expect(published).not.toHaveBeenCalled();
+});
+
+it('shares memory with the web operator and omits Telegram memory turns from ordinary history', async () => {
+  await linkAccount();
+  expect(send.mock.lastCall?.[1]).toContain('общая память оператора');
+  const preference = 'по будням я работаю из кабинета';
+  const list = 'Что ты обо мне помнишь?';
+  await message('Привет, Папсель');
+  const previousReply = edit.mock.lastCall?.[2];
+  await message(`Запомни, что ${preference}`);
+  expect(edit.mock.lastCall?.[2]).toContain(preference);
+  expect(edit.mock.lastCall?.[4]).toBeUndefined();
+
+  const response = await request('messages', 'POST', bearer, { message: list });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ reply: expect.stringContaining(preference), excludeFromHistory: true });
+  await message(list);
+  expect(edit.mock.lastCall?.[2]).toContain(preference);
+
+  const savedViaWeb = await request('messages', 'POST', bearer, { message: 'Запомни, что я люблю пельмешки' });
+  expect(savedViaWeb.status).toBe(200);
+  expect(await savedViaWeb.json()).toMatchObject({ reply: expect.stringContaining('я люблю пельмешки') });
+  for (const question of ['Что я люблю поесть?', 'Папсель, а помнишь, что я люблю есть?', 'Какое блюдо я любою?']) {
+    await message(question);
+    expect(edit.mock.lastCall?.[2]).toBe('Помню, ты говорил, что любишь пельмешки.');
+  }
+
+  using assistantReply = jest.spyOn(app.get(AssistantService), 'reply');
+  await proposeOn();
+  expect(assistantReply.mock.lastCall?.[2]).toEqual([
+    { role: 'user', content: 'Привет, Папсель' }, { role: 'assistant', content: previousReply },
+  ]);
+  expect(published).not.toHaveBeenCalled();
+
+  expect((await request('telegram', 'DELETE', bearer)).status).toBe(204);
+  assistantReply.mockClear();
+  await message(list);
+  expect(assistantReply).not.toHaveBeenCalled();
+  expect(send.mock.lastCall?.[1]).toContain('/link');
+  const afterRevocation = await request('messages', 'POST', bearer, { message: list });
+  expect(await afterRevocation.json()).toMatchObject({ reply: expect.stringContaining(preference) });
+});
+
+it('stores a habit learned in Telegram for later reading in the web chat', async () => {
+  await linkAccount();
+  const habit = 'Я обычно читаю вечером';
+  using provider = jest.spyOn(app.get<AssistantProvider>(ASSISTANT_PROVIDER), 'interpret')
+    .mockReturnValueOnce({ kind: 'chat', text: 'Хороший способ закончить день.', remember: habit });
+
+  await message(habit + '.');
+  expect(edit.mock.lastCall?.[2]).toBe('Хороший способ закончить день.');
+  expect(edit.mock.lastCall?.[4]).toBeUndefined();
+  expect(published).not.toHaveBeenCalled();
+
+  const response = await request('messages', 'POST', bearer, { message: 'Что ты обо мне помнишь?' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ reply: expect.stringContaining('я обычно читаю вечером') });
+  expect(provider).toHaveBeenCalledTimes(1);
 });
 
 async function currentStatus(): Promise<unknown> {
